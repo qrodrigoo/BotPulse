@@ -77,9 +77,11 @@ def _detect_kind(row_text: str) -> TaskKind | None:
 
 
 async def _is_login_required(page: Any) -> bool:
-    """Detecta se a página atual exige login (redirecionamento ou formulário de senha)."""
+    """Detecta se a página atual exige login ou redirecionou para fora de /tasks/surfing."""
     url = (page.url or "").lower()
     if any(token in url for token in ("login", "signin", "auth", "entrar")):
+        return True
+    if "/tasks/surfing" not in url:
         return True
     try:
         if await page.locator("input[type='password']").count() > 0:
@@ -87,6 +89,11 @@ async def _is_login_required(page: Any) -> bool:
     except Exception:
         pass
     return False
+
+
+def _is_authenticated_url(url: str) -> bool:
+    lowered = url.lower()
+    return any(path in lowered for path in ("/dashboard", "/earning_hub", "/tasks/"))
 
 
 async def _ensure_logged_in(
@@ -115,8 +122,9 @@ async def _ensure_logged_in(
     while waited < wait_timeout_seconds:
         await asyncio.sleep(3)
         waited += 3
-        if not await _is_login_required(page):
-            logger.info("Login detectado com sucesso! Indo para %s", settings.surfing_url)
+        current_url = page.url or ""
+        if _is_authenticated_url(current_url):
+            logger.info("Login detectado (%s)! Indo para %s", current_url, settings.surfing_url)
             await page.goto(settings.surfing_url, wait_until="domcontentloaded", timeout=30000)
             await asyncio.sleep(2)
             return not await _is_login_required(page)
