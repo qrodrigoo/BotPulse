@@ -89,7 +89,11 @@ def main() -> int:
 
     if args.login:
         async def _manual_login() -> None:
-            async with open_persistent_browser(settings.browser_profile_dir, headless=False) as ctx:
+            async with open_persistent_browser(
+                settings.browser_profile_dir,
+                headless=False,
+                executable_path=settings.browser_executable_path or None,
+            ) as ctx:
                 page = ctx.pages[0] if ctx.pages else await ctx.new_page()
                 await page.goto(settings.hub_url, wait_until="domcontentloaded", timeout=30000)
                 print("\n[TaskPulse] Navegador aberto para login manual.")

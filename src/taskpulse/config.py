@@ -35,6 +35,7 @@ class Settings:
     enable_social_tasks: bool
     data_dir: Path
     browser_profile_dir: Path
+    browser_executable_path: str
     db_path: Path
     telegram_bot_token: str
     telegram_chat_id: str
@@ -81,6 +82,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
         enable_social_tasks=_as_bool(os.getenv("ENABLE_SOCIAL_TASKS"), False),
         data_dir=data_dir,
         browser_profile_dir=browser_profile_dir,
+        browser_executable_path=os.getenv("BROWSER_EXECUTABLE_PATH", "").strip(),
         db_path=db_path,
         telegram_bot_token=os.getenv("TELEGRAM_BOT_TOKEN", "").strip(),
         telegram_chat_id=os.getenv("TELEGRAM_CHAT_ID", "").strip(),

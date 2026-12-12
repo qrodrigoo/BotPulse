@@ -41,6 +41,7 @@ async def run_once(settings: Settings) -> None:
     async with open_persistent_browser(
         profile_dir=settings.browser_profile_dir,
         headless=settings.headless,
+        executable_path=settings.browser_executable_path or None,
     ) as context:
         if settings.enable_browse_watch:
             await run_browse_watch_cycle(

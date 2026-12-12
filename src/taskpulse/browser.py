@@ -19,18 +19,23 @@ LOW_MEM_CHROMIUM_ARGS = [
 async def open_persistent_browser(
     profile_dir: Path,
     headless: bool = False,
+    executable_path: str | None = None,
 ) -> AsyncIterator[object]:
     """Abre um único contexto persistente do Chromium para reaproveitar sessão."""
     from playwright.async_api import async_playwright
 
     profile_dir.mkdir(parents=True, exist_ok=True)
+    launch_kwargs: dict[str, object] = {
+        "user_data_dir": str(profile_dir),
+        "headless": headless,
+        "args": LOW_MEM_CHROMIUM_ARGS,
+        "viewport": {"width": 1280, "height": 720},
+    }
+    if executable_path:
+        launch_kwargs["executable_path"] = executable_path
+
     async with async_playwright() as p:
-        context = await p.chromium.launch_persistent_context(
-            user_data_dir=str(profile_dir),
-            headless=headless,
-            args=LOW_MEM_CHROMIUM_ARGS,
-            viewport={"width": 1280, "height": 720},
-        )
+        context = await p.chromium.launch_persistent_context(**launch_kwargs)
         try:
             yield context
         finally:
