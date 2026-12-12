@@ -1,0 +1,9 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Iniciar TaskPulse
+Comment=Inicia a automação TaskPulse no centralrr
+Exec=xfce4-terminal --hold -e "bash -c 'cd \"$(dirname %k)\" && chmod +x start.sh && ./start.sh'"
+Icon=utilities-terminal
+Terminal=false
+Categories=Utility;

@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TaskPulse • Painel CentralRR</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --card: #131a26;
+      --border: #1f293a;
+      --text: #e5e7eb;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 24px 16px;
+      line-height: 1.5;
+    }
+    .container { max-width: 920px; margin: 0 auto; display: grid; gap: 16px; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+    }
+    .title h1 { font-size: 1.2rem; font-weight: 600; }
+    .title p { font-size: 0.85rem; color: var(--muted); }
+    .controls { display: flex; align-items: center; gap: 12px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(156, 163, 175, 0.12);
+      color: var(--muted);
+    }
+    .badge.online { background: rgba(34, 197, 94, 0.14); color: var(--green); }
+    .badge.offline { background: rgba(239, 68, 68, 0.14); color: var(--red); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+    button.toggle {
+      border: none;
+      border-radius: 10px;
+      padding: 10px 18px;
+      font-weight: 600;
+      font-size: 0.9rem;
+      cursor: pointer;
+      transition: opacity 0.15s ease;
+    }
+    button.toggle:hover { opacity: 0.9; }
+    button.toggle.active { background: var(--red); color: #fff; }
+    button.toggle.paused { background: var(--green); color: #052e16; }
+    button.toggle:disabled { opacity: 0.5; cursor: not-allowed; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px 18px;
+    }
+    .card .label { font-size: 0.8rem; color: var(--muted); }
+    .card .value { font-size: 1.5rem; font-weight: 700; margin-top: 4px; }
+    .card .sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+    .notice {
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fde68a;
+      border-radius: 12px;
+      padding: 12px 16px;
+      font-size: 0.85rem;
+    }
+    .table-wrap {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .table-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.95rem;
+      font-weight: 600;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 0.85rem; }
+    th, td { padding: 11px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    tr:last-child td { border-bottom: none; }
+    .ok { color: var(--green); font-weight: 600; }
+    .fail { color: var(--red); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title">
+        <h1>TaskPulse • CentralRR</h1>
+        <p id="deviceInfo">Acer Aspire C20-820 (Linux Mint XFCE)</p>
+      </div>
+      <div class="controls">
+        <span id="pcBadge" class="badge"><span class="dot"></span>Aguardando</span>
+        <button id="toggleBtn" class="toggle paused" disabled>Carregando...</button>
+      </div>
+    </header>
+
+    <div id="configNotice" class="notice">
+      Modo prévia: conecte a URL e Anon Key da Supabase para controlar o PC em tempo real.
+    </div>
+
+    <section class="grid">
+      <div class="card">
+        <div class="label">Ganho hoje</div>
+        <div id="todayUsd" class="value">$0.0000</div>
+        <div id="todayCount" class="sub">0 tarefas concluídas</div>
+      </div>
+      <div class="card">
+        <div class="label">Total confirmado</div>
+        <div id="totalUsd" class="value">$0.0000</div>
+        <div id="totalCount" class="sub">0 tarefas no total</div>
+      </div>
+      <div class="card">
+        <div class="label">Saúde do PC</div>
+        <div id="pcHealth" class="value">--</div>
+        <div id="lastSeen" class="sub">Último sinal: --</div>
+      </div>
+      <div class="card">
+        <div class="label">Estado atual</div>
+        <div id="currentAction" class="value" style="font-size:1.1rem;">--</div>
+        <div class="sub">Atualização automática (15s)</div>
+      </div>
+    </section>
+
+    <section class="table-wrap">
+      <div class="table-head">Últimas tarefas executadas</div>
+      <table>
+        <thead>
+          <tr>
+            <th>Horário</th>
+            <th>Categoria</th>
+            <th>Tarefa</th>
+            <th>Valor</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody id="logsBody">
+          <tr>
+            <td colspan="5" style="color: var(--muted);">Nenhuma tarefa registrada ainda.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>
+    // URL pública e ANON KEY da Supabase
+    const SUPABASE_URL = "https://ubpoltnwkqmzfbdnpeqh.supabase.co";
+    const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVicG9sdG53a3FtemZiZG5wZXFoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcxMDIwMTcsImV4cCI6MjExMjY3ODAxN30.B15KfrLLAFtIOrTsUalovR3uZVxSPbtetcVOYxUqXRs";
+
+    const pcBadge = document.getElementById("pcBadge");
+    const toggleBtn = document.getElementById("toggleBtn");
+    const configNotice = document.getElementById("configNotice");
+
+    let isEnabled = false;
+    let client = null;
+
+    function updateToggleUI(enabled) {
+      isEnabled = Boolean(enabled);
+      toggleBtn.disabled = !client;
+      toggleBtn.textContent = isEnabled ? "Desativar PC" : "Ativar PC";
+      toggleBtn.className = "toggle " + (isEnabled ? "active" : "paused");
+    }
+
+    async function refreshDashboard() {
+      if (!client) return;
+
+      const { data: device } = await client
+        .from("device_control")
+        .select("*")
+        .eq("device_id", "centralrr")
+        .maybeSingle();
+
+      if (device) {
+        const diffSec = (Date.now() - new Date(device.last_heartbeat).getTime()) / 1000;
+        const online = diffSec < 120;
+        pcBadge.className = "badge " + (online ? "online" : "offline");
+        pcBadge.innerHTML = '<span class="dot"></span>' + (online ? "Online" : "Offline");
+
+        document.getElementById("pcHealth").textContent =
+          `CPU ${device.cpu_percent ?? "--"}% • RAM ${device.ram_percent ?? "--"}%`;
+        document.getElementById("lastSeen").textContent =
+          "Último sinal: " + new Date(device.last_heartbeat).toLocaleTimeString("pt-BR");
+        document.getElementById("currentAction").textContent = device.current_action || "Ocioso";
+        updateToggleUI(device.enabled);
+      }
+
+      const { data: logs } = await client
+        .from("task_logs")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(15);
+
+      if (logs) {
+        const todayStart = new Date();
+        todayStart.setHours(0, 0, 0, 0);
+
+        const completed = logs.filter((l) => l.status === "completed");
+        const todayCompleted = completed.filter((l) => new Date(l.created_at) >= todayStart);
+
+        const sum = (arr) => arr.reduce((acc, item) => acc + Number(item.reward_usd || 0), 0);
+        document.getElementById("todayUsd").textContent = `$${sum(todayCompleted).toFixed(4)}`;
+        document.getElementById("todayCount").textContent = `${todayCompleted.length} tarefas concluídas`;
+        document.getElementById("totalUsd").textContent = `$${sum(completed).toFixed(4)}`;
+        document.getElementById("totalCount").textContent = `${completed.length} tarefas recentes`;
+
+        const tbody = document.getElementById("logsBody");
+        tbody.innerHTML = logs.length
+          ? logs
+              .map(
+                (l) => `
+              <tr>
+                <td>${new Date(l.created_at).toLocaleTimeString("pt-BR")}</td>
+                <td>${l.category}</td>
+                <td>${l.title || l.task_ref || "-"}</td>
+                <td>$${Number(l.reward_usd || 0).toFixed(4)}</td>
+                <td class="${l.status === "completed" ? "ok" : "fail"}">${l.status}</td>
+              </tr>`
+              )
+              .join("")
+          : '<tr><td colspan="5" style="color: var(--muted);">Nenhuma tarefa registrada ainda.</td></tr>';
+      }
+    }
+
+    if (SUPABASE_URL && SUPABASE_ANON_KEY && window.supabase) {
+      configNotice.style.display = "none";
+      client = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+      toggleBtn.addEventListener("click", async () => {
+        toggleBtn.disabled = true;
+        await client
+          .from("device_control")
+          .update({ enabled: !isEnabled })
+          .eq("device_id", "centralrr");
+        await refreshDashboard();
+      });
+
+      refreshDashboard();
+      setInterval(refreshDashboard, 15000);
+    } else {
+      updateToggleUI(false);
+    }
+  </script>
+</body>
+</html>
