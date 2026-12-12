@@ -76,13 +76,61 @@ def _detect_kind(row_text: str) -> TaskKind | None:
     return None
 
 
-async def _needs_human_intervention(page: Any) -> str | None:
-    """Verifica sinais simples de login expirado ou verificação humana (CAPTCHA)."""
+async def _is_login_required(page: Any) -> bool:
+    """Detecta se a página atual exige login (redirecionamento ou formulário de senha)."""
     url = (page.url or "").lower()
-    if "login" in url or "signin" in url:
-        return "Sessão expirada: faça login novamente com --login."
+    if any(token in url for token in ("login", "signin", "auth", "entrar")):
+        return True
+    try:
+        if await page.locator("input[type='password']").count() > 0:
+            return True
+    except Exception:
+        pass
+    return False
 
-    body_text = (await page.locator("body").inner_text()).lower()
+
+async def _ensure_logged_in(
+    page: Any,
+    settings: Settings,
+    notifier: TelegramNotifier | None = None,
+    wait_timeout_seconds: int = 300,
+) -> bool:
+    """Verifica se está logado; se precisar e houver tela, aguarda o usuário logar."""
+    if not await _is_login_required(page):
+        return True
+
+    if settings.headless:
+        msg = "Sessão não autenticada no TaskPulse (HEADLESS=true). Abra com tela para fazer login."
+        logger.warning(msg)
+        if notifier:
+            await notifier.send(f"🔐 [TaskPulse] {msg}")
+        return False
+
+    msg = "Login necessário! Faça login na janela do navegador que foi aberta (aguardando até 5 min)..."
+    logger.warning(msg)
+    if notifier:
+        await notifier.send("🔐 [TaskPulse] Login necessário no navegador do centralrr. Entre na sua conta para continuar.")
+
+    waited = 0
+    while waited < wait_timeout_seconds:
+        await asyncio.sleep(3)
+        waited += 3
+        if not await _is_login_required(page):
+            logger.info("Login detectado com sucesso! Indo para %s", settings.surfing_url)
+            await page.goto(settings.surfing_url, wait_until="domcontentloaded", timeout=30000)
+            await asyncio.sleep(2)
+            return not await _is_login_required(page)
+
+    logger.warning("Tempo limite de espera para login atingido (%ds).", wait_timeout_seconds)
+    return False
+
+
+async def _needs_human_intervention(page: Any) -> str | None:
+    """Verifica sinais simples de verificação humana (CAPTCHA)."""
+    try:
+        body_text = (await page.locator("body").inner_text()).lower()
+    except Exception:
+        return None
     if any(token in body_text for token in ("captcha", "verify you are human", "cloudflare")):
         return "Verificação humana / CAPTCHA detectado. Pausa automática para resolução manual."
 
@@ -195,12 +243,21 @@ async def run_browse_watch_cycle(
     await list_page.goto(settings.surfing_url, wait_until="domcontentloaded", timeout=30000)
     await asyncio.sleep(random.uniform(1.5, 3.0))
 
+    if not await _ensure_logged_in(list_page, settings, notifier=notifier):
+        return 0
+
     alert = await _needs_human_intervention(list_page)
     if alert:
         logger.warning(alert)
         if notifier:
             await notifier.send(f"[TaskPulse] {alert}")
         return 0
+
+    if settings.dry_run:
+        logger.warning(
+            "[MODO SIMULAÇÃO] DRY_RUN=true no .env — o robô apenas lista/simula e NÃO clica em Iniciar. "
+            "Para executar tarefas reais, mude DRY_RUN=false no .env."
+        )
 
     candidates = await _extract_tasks(list_page)
     eligible = [(task, btn) for task, btn in candidates if _is_task_eligible(task, settings)]

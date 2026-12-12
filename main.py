@@ -12,6 +12,7 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from taskpulse.browser import open_persistent_browser  # noqa: E402
 from taskpulse.config import load_settings  # noqa: E402
 from taskpulse.notifier import TelegramNotifier  # noqa: E402
 from taskpulse.runner import run_loop, run_once  # noqa: E402
@@ -87,8 +88,15 @@ def main() -> int:
         return 0 if ok else 1
 
     if args.login:
-        settings = replace(settings, headless=False, dry_run=True)
-        asyncio.run(run_once(settings))
+        async def _manual_login() -> None:
+            async with open_persistent_browser(settings.browser_profile_dir, headless=False) as ctx:
+                page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+                await page.goto(settings.surfing_url, wait_until="domcontentloaded", timeout=30000)
+                print("\n[TaskPulse] Navegador aberto para login manual.")
+                print("Faça login no TaskPulse (e no YouTube/Google se precisar).")
+                await asyncio.to_thread(input, "Quando terminar, pressione ENTER aqui para salvar e fechar...")
+
+        asyncio.run(_manual_login())
         return 0
 
     if args.loop:
