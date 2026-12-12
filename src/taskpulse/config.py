@@ -63,7 +63,7 @@ def load_settings(env_path: Path | None = None) -> Settings:
 
     return Settings(
         base_url=os.getenv("TASKPULSE_BASE_URL", "https://taskpul.se").rstrip("/"),
-        hub_url=os.getenv("TASKPULSE_HUB_URL", "https://taskpul.se/earning_hub/"),
+        hub_url=os.getenv("TASKPULSE_HUB_URL", "https://taskpul.se/dashboard/tasker/"),
         surfing_url=os.getenv("TASKPULSE_SURFING_URL", "https://taskpul.se/tasks/surfing/"),
         headless=_as_bool(os.getenv("HEADLESS"), False),
         dry_run=_as_bool(os.getenv("DRY_RUN"), True),

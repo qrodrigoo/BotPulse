@@ -91,7 +91,7 @@ def main() -> int:
         async def _manual_login() -> None:
             async with open_persistent_browser(settings.browser_profile_dir, headless=False) as ctx:
                 page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                await page.goto(settings.surfing_url, wait_until="domcontentloaded", timeout=30000)
+                await page.goto(settings.hub_url, wait_until="domcontentloaded", timeout=30000)
                 print("\n[TaskPulse] Navegador aberto para login manual.")
                 print("Faça login no TaskPulse (e no YouTube/Google se precisar).")
                 await asyncio.to_thread(input, "Quando terminar, pressione ENTER aqui para salvar e fechar...")
