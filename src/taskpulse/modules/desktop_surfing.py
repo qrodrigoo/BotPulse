@@ -90,6 +90,22 @@ def get_active_window_title() -> str:
     return _run_cmd(["xdotool", "getactivewindow", "getwindowname"])
 
 
+def _paste_text(text: str) -> None:
+    """Copia o texto para a área de transferência e cola com Ctrl+V (independe do layout ABNT2/PT)."""
+    import tkinter as tk
+    import pyautogui
+
+    root = tk.Tk()
+    root.withdraw()
+    root.clipboard_clear()
+    root.clipboard_append(text)
+    root.update()
+    time.sleep(0.1)
+    pyautogui.hotkey("ctrl", "v")
+    time.sleep(0.1)
+    root.destroy()
+
+
 def focus_chromium_window(surfing_url: str) -> None:
     """Foca (ou abre) o Chromium normal e garante a janela maximizada."""
     win_id = _run_cmd(["xdotool", "search", "--onlyvisible", "--class", "chromium"]).splitlines()
@@ -271,7 +287,7 @@ async def run_desktop_surfing_cycle(
     if "microtarefas" not in title and "taskpulse" not in title:
         pyautogui.hotkey("ctrl", "l")
         await asyncio.sleep(0.3)
-        pyautogui.write(settings.surfing_url, interval=0.02)
+        _paste_text(settings.surfing_url)
         pyautogui.press("enter")
         await asyncio.sleep(3.5)
 
