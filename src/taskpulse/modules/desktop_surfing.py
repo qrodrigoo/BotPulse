@@ -122,9 +122,9 @@ def focus_chromium_window(surfing_url: str) -> None:
 
 
 def _capture_screen_ocr() -> tuple[int, int, str, list[dict[str, Any]]]:
-    """Captura a tela principal e retorna (largura, altura, texto_completo, palavras)."""
+    """Captura a tela principal com pré-processamento para tema escuro e retorna OCR."""
     import mss
-    from PIL import Image
+    from PIL import Image, ImageOps
     import pytesseract
 
     with mss.mss() as sct:
@@ -132,7 +132,14 @@ def _capture_screen_ocr() -> tuple[int, int, str, list[dict[str, Any]]]:
         raw = sct.grab(monitor)
         img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
 
-    data = pytesseract.image_to_data(img, lang="por+eng", output_type=pytesseract.Output.DICT)
+    # Tema escuro -> converte para texto escuro em fundo claro e amplia 2x para o Tesseract
+    gray = ImageOps.grayscale(img)
+    inverted = ImageOps.invert(gray)
+    enhanced = ImageOps.autocontrast(inverted)
+    scale = 2
+    upscaled = enhanced.resize((raw.size[0] * scale, raw.size[1] * scale), Image.Resampling.BILINEAR)
+
+    data = pytesseract.image_to_data(upscaled, lang="por+eng", output_type=pytesseract.Output.DICT)
     words: list[dict[str, Any]] = []
     full_parts: list[str] = []
 
@@ -144,10 +151,10 @@ def _capture_screen_ocr() -> tuple[int, int, str, list[dict[str, Any]]]:
         words.append(
             {
                 "text": clean,
-                "x": int(data["left"][i]),
-                "y": int(data["top"][i]),
-                "w": int(data["width"][i]),
-                "h": int(data["height"][i]),
+                "x": int(data["left"][i]) // scale,
+                "y": int(data["top"][i]) // scale,
+                "w": int(data["width"][i]) // scale,
+                "h": int(data["height"][i]) // scale,
             }
         )
 
@@ -224,7 +231,8 @@ def _extract_visible_tasks(width: int, words: list[dict[str, Any]]) -> list[Visi
             (
                 w
                 for w in row_sorted
-                if w["text"].lower() == "iniciar" and w["x"] > int(width * 0.55)
+                if any(tok in re.sub(r"[^a-z0-9]", "", w["text"].lower()) for tok in ("iniciar", "lniciar", "inic1ar"))
+                and w["x"] > int(width * 0.55)
             ),
             None,
         )
