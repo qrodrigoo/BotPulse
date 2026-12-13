@@ -4,14 +4,15 @@ set -e
 PROJECT_DIR="$HOME/BotPulse"
 cd "$PROJECT_DIR"
 
-echo "[1/4] Preparando ambiente Python em $PROJECT_DIR/.venv..."
+echo "[1/4] Instalando ferramentas do sistema (xdotool, tesseract OCR, tk)..."
+sudo apt update
+sudo apt install -y xdotool tesseract-ocr tesseract-ocr-por python3-tk scrot
+
+echo "[2/4] Preparando ambiente Python em $PROJECT_DIR/.venv..."
 python3 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
 pip install -r requirements.txt
-
-echo "[2/4] Instalando Chromium do Playwright..."
-playwright install chromium
 
 echo "[3/4] Garantindo permissão de execução..."
 chmod +x "$PROJECT_DIR/start.sh"
@@ -26,7 +27,7 @@ cat > "$LAUNCHER_PATH" <<EOF
 Version=1.0
 Type=Application
 Name=Iniciar TaskPulse
-Comment=Inicia a automação TaskPulse
+Comment=Inicia a automação TaskPulse (visão de tela + mouse/teclado)
 Exec=xfce4-terminal --hold -e "bash -c '$PROJECT_DIR/start.sh'"
 Icon=utilities-terminal
 Terminal=false

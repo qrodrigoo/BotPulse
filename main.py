@@ -2,7 +2,6 @@
 
 import argparse
 import asyncio
-from dataclasses import replace
 import logging
 from pathlib import Path
 import sys
@@ -12,7 +11,6 @@ SRC_DIR = Path(__file__).resolve().parent / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from taskpulse.browser import open_persistent_browser  # noqa: E402
 from taskpulse.config import load_settings  # noqa: E402
 from taskpulse.notifier import TelegramNotifier  # noqa: E402
 from taskpulse.runner import run_loop, run_once  # noqa: E402
@@ -88,19 +86,8 @@ def main() -> int:
         return 0 if ok else 1
 
     if args.login:
-        async def _manual_login() -> None:
-            async with open_persistent_browser(
-                settings.browser_profile_dir,
-                headless=False,
-                executable_path=settings.browser_executable_path or None,
-            ) as ctx:
-                page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-                await page.goto(settings.hub_url, wait_until="domcontentloaded", timeout=30000)
-                print("\n[TaskPulse] Navegador aberto para login manual.")
-                print("Faça login no TaskPulse (e no YouTube/Google se precisar).")
-                await asyncio.to_thread(input, "Quando terminar, pressione ENTER aqui para salvar e fechar...")
-
-        asyncio.run(_manual_login())
+        print("Agora o robô usa direto o seu Chromium normal já logado.")
+        print("Abra o Chromium normalmente, entre no TaskPulse e depois rode o bot.")
         return 0
 
     if args.loop:
