@@ -9,8 +9,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from taskpulse.modules.desktop_surfing import (  # noqa: E402
-    _has_captcha,
+from taskpulse.modules.browse_watch import (  # noqa: E402
     compute_human_wait_seconds,
     parse_duration_seconds,
     parse_reward_usd,
@@ -57,11 +56,6 @@ class BrowseWatchHelpersTest(unittest.TestCase):
             self.assertAlmostEqual(float(summary["today_usd"]), 0.0024)
             self.assertEqual(summary["total_count"], 2)
             self.assertAlmostEqual(float(summary["total_usd"]), 0.0024)
-
-    def test_has_captcha_detection(self) -> None:
-        self.assertTrue(_has_captcha("Please verify you are human to continue"))
-        self.assertTrue(_has_captcha("Marque não sou um robô"))
-        self.assertFalse(_has_captcha("Classified Ads 30seg $0.0014 Iniciar"))
 
 
 if __name__ == "__main__":

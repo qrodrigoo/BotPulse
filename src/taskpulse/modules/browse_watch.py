@@ -1,8 +1,9 @@
-"""Módulo 'Navegue e assista' (https://taskpul.se/tasks/surfing/).
+"""Módulo 'Navegue e assista' (https://taskpul.se/tasks/surfing/) via DOM real (CDP).
 
-Lida com as duas subcategorias de aprovação instantânea:
-- Navegação: abre o site, mantém a aba ativa pelo tempo pedido + margem aleatória.
-- Visualizações (YouTube): abre a página/vídeo, inicia o player e aguarda o tempo + margem aleatória.
+Lida com:
+- Navegação: abre o TaskPulse Viewer, fecha popups extras e aguarda tempo + margem humana.
+- Visualizações (YouTube): clica no play dentro do iframe do YouTube para iniciar o contador.
+- CAPTCHA interativo: alerta no Telegram, espera 15s e pergunta Vou resolver / Não vou resolver.
 """
 
 import asyncio
@@ -22,8 +23,20 @@ logger = logging.getLogger(__name__)
 TaskKind = Literal["navigation", "youtube"]
 
 _DURATION_RE = re.compile(r"(\d+)\s*(?:seg|s|sec)", re.IGNORECASE)
-_REWARD_RE = re.compile(r"\$?\s*(\d+(?:[.,]\d+)?)")
+_REWARD_RE = re.compile(r"\$?\s*(0[.,]\d{3,5})")
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+_CAPTCHA_TOKENS = (
+    "captcha",
+    "verify you are human",
+    "não sou um robô",
+    "i'm not a robot",
+    "cloudflare",
+    "selecione todas as imagens",
+)
+
+
+class BotStoppedByUser(Exception):
+    """Sinaliza parada total solicitada pelo usuário (App ou Telegram)."""
 
 
 @dataclass(frozen=True)
@@ -56,10 +69,7 @@ def compute_human_wait_seconds(
     extra_min: float,
     extra_max: float,
 ) -> tuple[float, float]:
-    """Calcula tempo total com margem aleatória humana acima do pedido.
-
-    Retorna (extra_escolhido, total_segundos).
-    """
+    """Calcula tempo total com margem aleatória humana acima do pedido."""
     low = max(0.5, min(extra_min, extra_max))
     high = max(low, extra_max)
     extra = round(random.uniform(low, high), 1)
@@ -77,7 +87,6 @@ def _detect_kind(row_text: str) -> TaskKind | None:
 
 
 async def _is_login_required(page: Any) -> bool:
-    """Detecta se a página atual exige login ou redirecionou para fora de /tasks/surfing."""
     url = (page.url or "").lower()
     if any(token in url for token in ("login", "signin", "auth", "entrar")):
         return True
@@ -100,26 +109,28 @@ async def _ensure_logged_in(
     page: Any,
     settings: Settings,
     notifier: TelegramNotifier | None = None,
+    stop_event: asyncio.Event | None = None,
     wait_timeout_seconds: int = 300,
 ) -> bool:
-    """Verifica se está logado; se precisar e houver tela, aguarda o usuário logar."""
+    """Verifica se está logado; se precisar, mantém a janela aberta aguardando login."""
     if not await _is_login_required(page):
         return True
 
     if settings.headless:
-        msg = "Sessão não autenticada no TaskPulse (HEADLESS=true). Abra com tela para fazer login."
+        msg = "Sessão não autenticada (HEADLESS=true). Abra o navegador com tela para logar."
         logger.warning(msg)
         if notifier:
-            await notifier.send(f"🔐 [TaskPulse] {msg}")
+            await notifier.send(f"🔐 [BotPulse] {msg}")
         return False
 
-    msg = "Login necessário! Faça login na janela do navegador que foi aberta (aguardando até 5 min)..."
-    logger.warning(msg)
+    logger.warning("Login necessário! Entre na sua conta na janela do navegador aberta...")
     if notifier:
-        await notifier.send("🔐 [TaskPulse] Login necessário no navegador do centralrr. Entre na sua conta para continuar.")
+        await notifier.send("🔐 [BotPulse] Login necessário no navegador do centralrr. Entre na sua conta.")
 
     waited = 0
     while waited < wait_timeout_seconds:
+        if stop_event and stop_event.is_set():
+            return False
         await asyncio.sleep(3)
         waited += 3
         current_url = page.url or ""
@@ -129,70 +140,100 @@ async def _ensure_logged_in(
             await asyncio.sleep(2)
             return not await _is_login_required(page)
 
-    logger.warning("Tempo limite de espera para login atingido (%ds).", wait_timeout_seconds)
     return False
 
 
-async def _needs_human_intervention(page: Any) -> str | None:
-    """Verifica sinais simples de verificação humana (CAPTCHA)."""
+async def _page_has_captcha(page: Any) -> bool:
     try:
         body_text = (await page.locator("body").inner_text()).lower()
+        if any(token in body_text for token in _CAPTCHA_TOKENS):
+            return True
+        if await page.locator("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile']").count() > 0:
+            return True
     except Exception:
-        return None
-    if any(token in body_text for token in ("captcha", "verify you are human", "cloudflare")):
-        return "Verificação humana / CAPTCHA detectado. Pausa automática para resolução manual."
+        return False
+    return False
 
-    return None
+
+async def _handle_captcha_if_present(
+    page: Any,
+    notifier: TelegramNotifier | None,
+    supabase: SupabaseSync | None,
+    stop_event: asyncio.Event | None = None,
+) -> bool:
+    """Detecta CAPTCHA, aguarda 15s e conduz decisão interativa no Telegram."""
+    if not await _page_has_captcha(page):
+        return True
+
+    logger.warning("CAPTCHA detectado! Aguardando 15s para ver se some sozinho...")
+    if notifier:
+        await notifier.send("⚠️ CAPTCHA detectado! Aguardando 15s para ver se some sozinho...")
+
+    await asyncio.sleep(15)
+    if not await _page_has_captcha(page):
+        logger.info("CAPTCHA sumiu sozinho! Continuando.")
+        if notifier:
+            await notifier.send("✅ CAPTCHA sumiu sozinho! Continuando.")
+        return True
+
+    if not notifier or not notifier.enabled:
+        return False
+
+    decision = await notifier.ask_captcha_decision()
+    if decision == "stop":
+        await notifier.send("🛑 Bot parado conforme solicitado.")
+        if supabase:
+            await supabase.send_heartbeat("Parado pelo usuário (CAPTCHA)")
+        raise BotStoppedByUser()
+
+    await notifier.send("⏳ Ok! Aguardando você resolver o CAPTCHA no centralrr...")
+    while True:
+        if stop_event and stop_event.is_set():
+            raise BotStoppedByUser()
+        await asyncio.sleep(3)
+        if not await _page_has_captcha(page):
+            await notifier.send("✅ CAPTCHA resolvido! Retomando tarefas.")
+            return True
 
 
 async def _try_start_youtube_player(task_page: Any) -> None:
-    """Tenta iniciar o vídeo do YouTube na aba da tarefa sem forçar proteções."""
-    await asyncio.sleep(random.uniform(1.5, 3.0))
+    """Clica no botão de play do YouTube dentro do iframe ou no centro do player."""
+    await asyncio.sleep(random.uniform(1.5, 2.5))
 
-    # Tenta clicar no botão de play comum em embeds/YouTube
-    for selector in (
-        "button.ytp-large-play-button",
-        "button[aria-label*='Reproduzir' i]",
-        "button[aria-label*='Play' i]",
-        "iframe[src*='youtube']",
-    ):
-        locator = task_page.locator(selector).first
-        try:
-            if await locator.count() > 0 and await locator.is_visible():
-                await locator.click(timeout=3000)
-                logger.info("Clique de play enviado (%s).", selector)
-                return
-        except Exception:
-            continue
-
-    # Fallback leve: envia tecla 'k' (atalho padrão de play/pause do YouTube)
     try:
-        await task_page.keyboard.press("k")
+        yt_frame = task_page.frame_locator("iframe[src*='youtube']").first
+        play_btn = yt_frame.locator("button.ytp-large-play-button").first
+        if await play_btn.count() > 0:
+            await play_btn.click(timeout=4000)
+            logger.info("Play clicado dentro do iframe do YouTube.")
+            return
+    except Exception:
+        pass
+
+    try:
+        iframe_el = task_page.locator("iframe[src*='youtube']").first
+        if await iframe_el.count() > 0:
+            box = await iframe_el.bounding_box()
+            if box:
+                await task_page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                logger.info("Clique enviado no centro do player YouTube.")
+                return
     except Exception:
         pass
 
 
-async def _gentle_human_presence(task_page: Any, total_wait: float, kind: TaskKind) -> None:
-    """Mantém a aba ativa e simula presença leve durante o tempo de espera."""
-    if kind == "youtube":
-        await _try_start_youtube_player(task_page)
-
-    elapsed = 0.0
-    while elapsed < total_wait:
-        chunk = min(random.uniform(4.0, 9.0), total_wait - elapsed)
-        await asyncio.sleep(chunk)
-        elapsed += chunk
-
-        if kind == "navigation" and elapsed < total_wait - 2.0:
-            try:
-                delta_y = random.randint(120, 360)
-                await task_page.mouse.wheel(0, delta_y)
-            except Exception:
-                pass
+async def _close_extra_popups(context: Any, list_page: Any, viewer_page: Any) -> None:
+    """Fecha quaisquer abas extras (popups/anúncios) mantendo apenas lista e viewer."""
+    for p in list(context.pages):
+        if p is list_page or p is viewer_page:
+            continue
+        try:
+            await p.close()
+        except Exception:
+            pass
 
 
 async def _extract_tasks(page: Any) -> list[tuple[SurfingTask, Any]]:
-    """Lê as linhas da tabela de tarefas em /tasks/surfing/."""
     rows = page.locator("table tbody tr")
     count = await rows.count()
     found: list[tuple[SurfingTask, Any]] = []
@@ -244,37 +285,38 @@ async def run_browse_watch_cycle(
     storage: TaskStorage,
     notifier: TelegramNotifier | None = None,
     supabase: SupabaseSync | None = None,
+    stop_event: asyncio.Event | None = None,
 ) -> int:
-    """Executa um ciclo inteligente na página 'Navegue e assista'."""
-    list_page = context.pages[0] if context.pages else await context.new_page()
+    """Executa um ciclo completo na página /tasks/surfing/ via DOM real."""
+    list_page = next(
+        (p for p in context.pages if "taskpul.se/tasks/surfing" in (p.url or "").lower()),
+        context.pages[0] if context.pages else await context.new_page(),
+    )
+    await list_page.bring_to_front()
     logger.info("Abrindo lista de tarefas: %s", settings.surfing_url)
     await list_page.goto(settings.surfing_url, wait_until="domcontentloaded", timeout=30000)
-    await asyncio.sleep(random.uniform(1.5, 3.0))
+    await asyncio.sleep(random.uniform(1.5, 2.5))
 
-    if not await _ensure_logged_in(list_page, settings, notifier=notifier):
+    if not await _ensure_logged_in(list_page, settings, notifier=notifier, stop_event=stop_event):
         return 0
 
-    alert = await _needs_human_intervention(list_page)
-    if alert:
-        logger.warning(alert)
-        if notifier:
-            await notifier.send(f"[TaskPulse] {alert}")
+    if not await _handle_captcha_if_present(list_page, notifier, supabase, stop_event=stop_event):
         return 0
-
-    if settings.dry_run:
-        logger.warning(
-            "[MODO SIMULAÇÃO] DRY_RUN=true no .env — o robô apenas lista/simula e NÃO clica em Iniciar. "
-            "Para executar tarefas reais, mude DRY_RUN=false no .env."
-        )
 
     candidates = await _extract_tasks(list_page)
     eligible = [(task, btn) for task, btn in candidates if _is_task_eligible(task, settings)]
     logger.info("Tarefas encontradas: %d | Elegíveis pelos filtros: %d", len(candidates), len(eligible))
 
+    if not eligible:
+        return 0
+
     processed = 0
     for task, start_btn in eligible:
+        if stop_event and stop_event.is_set():
+            break
+
         if supabase and not await supabase.is_device_enabled():
-            logger.info("Execução interrompida: PC desativado pelo painel.")
+            logger.info("Execução pausada pelo painel remoto.")
             await supabase.send_heartbeat("Pausado pelo painel")
             break
 
@@ -283,9 +325,9 @@ async def run_browse_watch_cycle(
             max_per_day=settings.max_tasks_per_day,
         )
         if not allowed:
-            logger.info("Cota atingida durante o ciclo: %s", reason)
+            logger.info("Cota atingida: %s", reason)
             if notifier:
-                await notifier.send(f"[TaskPulse] {reason}")
+                await notifier.send(f"[BotPulse] {reason}")
             break
 
         extra, total_wait = compute_human_wait_seconds(
@@ -296,7 +338,7 @@ async def run_browse_watch_cycle(
 
         if settings.dry_run:
             logger.info(
-                "[DRY-RUN] %s (%s) | pedido=%ds + extra=%.1fs -> total=%.1fs | $%.4f",
+                "[DRY-RUN] %s (%s) | pedido=%ds + extra=%.1fs -> %.1fs | $%.4f",
                 task.title,
                 task.kind,
                 task.duration_seconds,
@@ -309,7 +351,7 @@ async def run_browse_watch_cycle(
                 status="dry_run",
                 reward_usd=task.reward_usd,
                 task_ref=task.task_id,
-                details=f"Simulado {task.duration_seconds}s + {extra}s = {total_wait}s",
+                details=f"Simulado {total_wait}s",
             )
             processed += 1
             continue
@@ -323,17 +365,48 @@ async def run_browse_watch_cycle(
             total_wait,
             task.reward_usd,
         )
+        viewer_page = None
         try:
             async with context.expect_page(timeout=15000) as new_page_info:
                 await start_btn.click()
 
-            task_page = await new_page_info.value
-            await task_page.bring_to_front()
-            await task_page.wait_for_load_state("domcontentloaded", timeout=20000)
+            viewer_page = await new_page_info.value
+            await viewer_page.wait_for_load_state("domcontentloaded", timeout=20000)
+            await asyncio.sleep(1.5)
 
-            await _gentle_human_presence(task_page, total_wait, task.kind)
+            # Se abrir popup extra, localiza o TaskPulse Viewer e fecha os intrusos
+            for p in context.pages:
+                if p is not list_page and "taskpul.se/tasks/surfing/" in (p.url or "").lower():
+                    viewer_page = p
+                    break
+            await _close_extra_popups(context, list_page, viewer_page)
+            await viewer_page.bring_to_front()
 
-            await task_page.close()
+            if task.kind == "youtube":
+                await _try_start_youtube_player(viewer_page)
+
+            elapsed = 0.0
+            while elapsed < total_wait:
+                if stop_event and stop_event.is_set():
+                    break
+                if not await _handle_captcha_if_present(viewer_page, notifier, supabase, stop_event=stop_event):
+                    break
+
+                await _close_extra_popups(context, list_page, viewer_page)
+                await viewer_page.bring_to_front()
+
+                chunk = min(random.uniform(4.0, 8.0), total_wait - elapsed)
+                await asyncio.sleep(chunk)
+                elapsed += chunk
+
+                if task.kind == "navigation" and elapsed < total_wait - 2.0:
+                    try:
+                        await viewer_page.mouse.wheel(0, random.randint(120, 320))
+                    except Exception:
+                        pass
+
+            await _close_extra_popups(context, list_page, viewer_page)
+            await viewer_page.close()
             await list_page.bring_to_front()
 
             storage.record_task(
@@ -374,6 +447,8 @@ async def run_browse_watch_cycle(
             logger.info("Pausa humana de %.1fs antes da próxima tarefa...", pause)
             await asyncio.sleep(pause)
 
+        except BotStoppedByUser:
+            raise
         except Exception as exc:
             logger.warning("Falha na tarefa '%s': %s", task.title, exc)
             storage.record_task(
@@ -385,6 +460,11 @@ async def run_browse_watch_cycle(
             )
             if notifier:
                 await notifier.send(f"⚠️ Falha na tarefa '{task.title}': {exc}")
+            if viewer_page:
+                try:
+                    await viewer_page.close()
+                except Exception:
+                    pass
             await list_page.bring_to_front()
 
     return processed

@@ -1,11 +1,13 @@
-"""Orquestrador principal da fila de tarefas (visão de tela + mouse/teclado)."""
+"""Orquestrador principal da fila de tarefas com suporte a timer e parada limpa."""
 
 import asyncio
 import logging
 import random
+import time
 
+from taskpulse.browser import open_persistent_browser
 from taskpulse.config import Settings
-from taskpulse.modules.desktop_surfing import BotStoppedByUser, run_desktop_surfing_cycle
+from taskpulse.modules.browse_watch import BotStoppedByUser, run_browse_watch_cycle
 from taskpulse.notifier import TelegramNotifier
 from taskpulse.storage import TaskStorage
 from taskpulse.supabase_sync import SupabaseSync
@@ -13,8 +15,11 @@ from taskpulse.supabase_sync import SupabaseSync
 logger = logging.getLogger(__name__)
 
 
-async def run_once(settings: Settings) -> None:
-    """Executa um ciclo único respeitando cotas, painel remoto e visão de tela."""
+async def run_once(
+    settings: Settings,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Executa um ciclo único respeitando cotas, painel remoto e navegador CDP."""
     storage = TaskStorage(settings.db_path)
     notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
     supabase = SupabaseSync(settings.supabase_url, settings.supabase_anon_key, settings.device_id)
@@ -31,38 +36,71 @@ async def run_once(settings: Settings) -> None:
     if not allowed:
         logger.info("Execução pausada: %s", reason)
         await supabase.send_heartbeat(reason)
-        await notifier.send(f"[TaskPulse] Pausa automática: {reason}")
+        await notifier.send(f"[BotPulse] Pausa automática: {reason}")
         return
 
-    await supabase.send_heartbeat("Analisando tela e tarefas")
+    await supabase.send_heartbeat("Analisando tarefas")
 
-    if settings.enable_browse_watch:
-        await run_desktop_surfing_cycle(
-            settings,
-            storage,
-            notifier=notifier,
-            supabase=supabase,
-        )
+    async with open_persistent_browser(
+        profile_dir=settings.browser_profile_dir,
+        headless=settings.headless,
+        executable_path=settings.browser_executable_path or None,
+    ) as context:
+        if settings.enable_browse_watch:
+            await run_browse_watch_cycle(
+                context,
+                settings,
+                storage,
+                notifier=notifier,
+                supabase=supabase,
+                stop_event=stop_event,
+            )
 
     await supabase.send_heartbeat("Ocioso (aguardando próximo ciclo)")
 
 
-async def run_loop(settings: Settings) -> None:
-    """Executa ciclos contínuos com intervalo variável entre varreduras."""
+async def run_loop(
+    settings: Settings,
+    max_runtime_minutes: int = 0,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Executa ciclos contínuos até atingir o tempo limite ou ser parado."""
     notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
-    await notifier.send("🤖 TaskPulse iniciado (visão de tela + mouse/teclado).")
+    deadline = (time.monotonic() + max_runtime_minutes * 60) if max_runtime_minutes > 0 else None
+
+    limit_msg = f" por {max_runtime_minutes} min" if max_runtime_minutes > 0 else " (contínuo)"
+    await notifier.send(f"🤖 BotPulse iniciado{limit_msg}.")
 
     while True:
+        if stop_event and stop_event.is_set():
+            break
+        if deadline and time.monotonic() >= deadline:
+            logger.info("Tempo limite de %d min atingido. Encerrando.", max_runtime_minutes)
+            await notifier.send(f"⏱️ BotPulse finalizado após {max_runtime_minutes} min conforme programado.")
+            break
+
         try:
-            await run_once(settings)
+            await run_once(settings, stop_event=stop_event)
         except BotStoppedByUser:
             logger.info("Loop encerrado a pedido do usuário.")
             break
         except Exception as exc:
             logger.exception("Erro inesperado no ciclo: %s", exc)
-            await notifier.send(f"🚨 Erro no ciclo do TaskPulse: {exc}")
+            await notifier.send(f"🚨 Erro no ciclo do BotPulse: {exc}")
 
-        jitter = random.randint(2, 12)
-        wait_seconds = max(8, settings.min_delay_seconds + jitter)
+        if stop_event and stop_event.is_set():
+            break
+
+        jitter = random.randint(-15, 25)
+        wait_seconds = max(15, settings.loop_interval_seconds + jitter)
+        if deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                continue
+            wait_seconds = min(wait_seconds, max(1, int(remaining)))
+
         logger.info("Próxima verificação em %ds...", wait_seconds)
-        await asyncio.sleep(wait_seconds)
+        for _ in range(wait_seconds):
+            if stop_event and stop_event.is_set():
+                break
+            await asyncio.sleep(1)

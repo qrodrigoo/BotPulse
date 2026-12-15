@@ -1,0 +1,244 @@
+"""Interface visual desktop leve (Tkinter) para controlar o BotPulse."""
+
+import asyncio
+from dataclasses import replace
+import logging
+import queue
+import subprocess
+import threading
+import tkinter as tk
+from tkinter import scrolledtext, ttk
+
+from taskpulse.browser import DEFAULT_CDP_PORT, _find_browser_executable
+from taskpulse.config import Settings, load_settings
+from taskpulse.runner import run_loop
+from taskpulse.storage import TaskStorage
+
+
+class _QueueLogHandler(logging.Handler):
+    def __init__(self, log_queue: queue.Queue[str]) -> None:
+        super().__init__()
+        self.log_queue = log_queue
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.log_queue.put(self.format(record))
+
+
+class BotPulseApp:
+    """App visual com controles de ativação, tipos de tarefa e timer limite."""
+
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("BotPulse • TaskPulse")
+        self.root.geometry("680x560")
+        self.root.configure(bg="#0b0f17")
+        self.root.minsize(600, 500)
+
+        self.settings: Settings = load_settings()
+        self.storage = TaskStorage(self.settings.db_path)
+
+        self.log_queue: queue.Queue[str] = queue.Queue()
+        self.worker_thread: threading.Thread | None = None
+        self.stop_event: asyncio.Event | None = None
+        self.worker_loop: asyncio.AbstractEventLoop | None = None
+
+        self._setup_logging()
+        self._build_ui()
+        self._refresh_stats()
+        self.root.after(200, self._drain_logs)
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _setup_logging(self) -> None:
+        handler = _QueueLogHandler(self.log_queue)
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S"))
+        root_logger = logging.getLogger()
+        root_logger.setLevel(logging.INFO)
+        root_logger.addHandler(handler)
+
+    def _build_ui(self) -> None:
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure("TCheckbutton", background="#131a26", foreground="#e5e7eb", font=("Segoe UI", 10))
+        style.configure("TLabel", background="#131a26", foreground="#e5e7eb", font=("Segoe UI", 10))
+
+        # Cabeçalho
+        header = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
+        header.pack(fill="x", padx=14, pady=(14, 8))
+
+        title_box = tk.Frame(header, bg="#131a26")
+        title_box.pack(side="left", fill="x", expand=True)
+        tk.Label(title_box, text="BotPulse • TaskPulse", bg="#131a26", fg="#f9fafb", font=("Segoe UI", 14, "bold")).pack(anchor="w")
+        self.status_lbl = tk.Label(title_box, text="Status: Parado", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 10))
+        self.status_lbl.pack(anchor="w")
+
+        self.toggle_btn = tk.Button(
+            header,
+            text="▶ Ativar",
+            command=self.toggle_bot,
+            bg="#22c55e",
+            fg="#052e16",
+            activebackground="#16a34a",
+            font=("Segoe UI", 10, "bold"),
+            relief="flat",
+            padx=16,
+            pady=8,
+            cursor="hand2",
+        )
+        self.toggle_btn.pack(side="right", padx=(8, 0))
+
+        self.browser_btn = tk.Button(
+            header,
+            text="🌐 Abrir Navegador",
+            command=self.open_browser_for_login,
+            bg="#1f293a",
+            fg="#e5e7eb",
+            activebackground="#374151",
+            font=("Segoe UI", 9, "bold"),
+            relief="flat",
+            padx=12,
+            pady=8,
+            cursor="hand2",
+        )
+        self.browser_btn.pack(side="right")
+
+        # Painel de opções
+        opts = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
+        opts.pack(fill="x", padx=14, pady=6)
+
+        tk.Label(opts, text="Serviços ativos:", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        self.nav_var = tk.BooleanVar(value=self.settings.enable_navigation_tasks)
+        self.yt_var = tk.BooleanVar(value=self.settings.enable_youtube_tasks)
+        self.dry_var = tk.BooleanVar(value=False)
+
+        ttk.Checkbutton(opts, text="Navegação (Sites)", variable=self.nav_var).grid(row=1, column=0, sticky="w", padx=(0, 18))
+        ttk.Checkbutton(opts, text="Visualizações (YouTube)", variable=self.yt_var).grid(row=1, column=1, sticky="w", padx=(0, 18))
+        ttk.Checkbutton(opts, text="Modo Simulação (não clica)", variable=self.dry_var).grid(row=1, column=2, sticky="w")
+
+        # Timer e limite por hora
+        row2 = tk.Frame(opts, bg="#131a26")
+        row2.grid(row=2, column=0, columnspan=3, sticky="w", pady=(12, 0))
+
+        tk.Label(row2, text="Rodar por (minutos, 0 = contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        self.minutes_var = tk.StringVar(value="0")
+        tk.Entry(row2, textvariable=self.minutes_var, width=6, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 18))
+
+        tk.Label(row2, text="Máx. tarefas/hora:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        self.max_hour_var = tk.StringVar(value=str(self.settings.max_tasks_per_hour))
+        tk.Entry(row2, textvariable=self.max_hour_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 0))
+
+        # Resumo de ganhos
+        stats = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=10)
+        stats.pack(fill="x", padx=14, pady=6)
+        self.stats_lbl = tk.Label(stats, text="Hoje: 0 tarefas ($0.0000)   |   Total geral: 0 tarefas ($0.0000)", bg="#131a26", fg="#38bdf8", font=("Segoe UI", 10, "bold"))
+        self.stats_lbl.pack(anchor="w")
+
+        # Logs
+        log_frame = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=10, pady=10)
+        log_frame.pack(fill="both", expand=True, padx=14, pady=(6, 14))
+
+        self.log_box = scrolledtext.ScrolledText(
+            log_frame,
+            bg="#0b0f17",
+            fg="#d1d5db",
+            font=("Consolas", 9),
+            relief="flat",
+            state="disabled",
+            wrap="word",
+        )
+        self.log_box.pack(fill="both", expand=True)
+
+    def open_browser_for_login(self) -> None:
+        exe = _find_browser_executable(self.settings.browser_executable_path or None)
+        if not exe:
+            logging.warning("Chromium/Chrome não encontrado no sistema.")
+            return
+        self.settings.browser_profile_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.Popen(
+            [
+                exe,
+                f"--remote-debugging-port={DEFAULT_CDP_PORT}",
+                f"--user-data-dir={self.settings.browser_profile_dir.resolve()}",
+                self.settings.hub_url,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        logging.info("Navegador aberto na porta %d. Faça login se precisar e depois clique em Ativar.", DEFAULT_CDP_PORT)
+
+    def toggle_bot(self) -> None:
+        if self.worker_thread and self.worker_thread.is_alive():
+            self._stop_bot()
+        else:
+            self._start_bot()
+
+    def _start_bot(self) -> None:
+        try:
+            minutes = max(0, int(self.minutes_var.get().strip() or "0"))
+            max_hour = max(1, int(self.max_hour_var.get().strip() or "15"))
+        except ValueError:
+            logging.error("Informe números válidos em minutos e máximo por hora.")
+            return
+
+        run_settings = replace(
+            load_settings(),
+            enable_navigation_tasks=self.nav_var.get(),
+            enable_youtube_tasks=self.yt_var.get(),
+            dry_run=self.dry_var.get(),
+            max_tasks_per_hour=max_hour,
+            headless=False,
+        )
+
+        self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
+        self.status_lbl.config(text="Status: Rodando...", fg="#22c55e")
+
+        def _runner() -> None:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            self.worker_loop = loop
+            self.stop_event = asyncio.Event()
+            try:
+                loop.run_until_complete(run_loop(run_settings, max_runtime_minutes=minutes, stop_event=self.stop_event))
+            finally:
+                loop.close()
+                self.root.after(0, self._on_worker_finished)
+
+        self.worker_thread = threading.Thread(target=_runner, daemon=True)
+        self.worker_thread.start()
+
+    def _stop_bot(self) -> None:
+        self.status_lbl.config(text="Status: Parando...", fg="#f59e0b")
+        if self.worker_loop and self.stop_event:
+            self.worker_loop.call_soon_threadsafe(self.stop_event.set)
+
+    def _on_worker_finished(self) -> None:
+        self.toggle_btn.config(text="▶ Ativar", bg="#22c55e", fg="#052e16", activebackground="#16a34a")
+        self.status_lbl.config(text="Status: Parado", fg="#9ca3af")
+        self._refresh_stats()
+
+    def _refresh_stats(self) -> None:
+        s = self.storage.get_summary()
+        self.stats_lbl.config(
+            text=f"Hoje: {s['today_count']} tarefas (${s['today_usd']:.4f})   |   Total geral: {s['total_count']} tarefas (${s['total_usd']:.4f})"
+        )
+        self.root.after(5000, self._refresh_stats)
+
+    def _drain_logs(self) -> None:
+        while not self.log_queue.empty():
+            line = self.log_queue.get_nowait()
+            self.log_box.config(state="normal")
+            self.log_box.insert("end", line + "\n")
+            self.log_box.see("end")
+            self.log_box.config(state="disabled")
+        self.root.after(200, self._drain_logs)
+
+    def _on_close(self) -> None:
+        self._stop_bot()
+        self.root.destroy()
+
+
+def launch_app() -> None:
+    root = tk.Tk()
+    BotPulseApp(root)
+    root.mainloop()
