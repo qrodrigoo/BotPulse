@@ -250,7 +250,7 @@ async def _extract_tasks(page: Any) -> list[tuple[SurfingTask, Any]]:
         uuid_match = _UUID_RE.search(row_text)
         task_id = uuid_match.group(0) if uuid_match else f"row-{idx}"
         first_line = row_text.splitlines()[0].strip() if row_text.splitlines() else task_id
-        start_btn = row.get_by_role("button", name=re.compile(r"Iniciar", re.IGNORECASE)).first
+        start_btn = row.locator("button, a").filter(has_text=re.compile(r"Iniciar", re.IGNORECASE)).first
 
         if await start_btn.count() == 0:
             continue
@@ -308,6 +308,21 @@ async def run_browse_watch_cycle(
     logger.info("Tarefas encontradas: %d | Elegíveis pelos filtros: %d", len(candidates), len(eligible))
 
     if not eligible:
+        try:
+            diag = await list_page.evaluate(
+                """() => {
+                    const tables = document.querySelectorAll('table').length;
+                    const tbodyTr = document.querySelectorAll('table tbody tr').length;
+                    const iniciar = Array.from(document.querySelectorAll('button, a'))
+                        .filter(el => /iniciar|start/i.test(el.innerText || ''))
+                        .slice(0, 5)
+                        .map(el => ({ tag: el.tagName, text: (el.innerText || '').trim().slice(0, 30), href: el.getAttribute('href') || '' }));
+                    return { url: location.href, title: document.title, tables, tbodyTr, iniciar };
+                }"""
+            )
+            logger.warning("ESPIÃO (0 tarefas elegíveis): %s", diag)
+        except Exception as exc:
+            logger.warning("ESPIÃO (falha ao diagnosticar): %s", exc)
         return 0
 
     processed = 0

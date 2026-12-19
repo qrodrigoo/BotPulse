@@ -49,11 +49,21 @@ class BotPulseApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _setup_logging(self) -> None:
+        fmt = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S")
         handler = _QueueLogHandler(self.log_queue)
-        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S"))
+        handler.setFormatter(fmt)
+
         root_logger = logging.getLogger()
         root_logger.setLevel(logging.INFO)
         root_logger.addHandler(handler)
+
+        try:
+            self.settings.data_dir.mkdir(parents=True, exist_ok=True)
+            fh = logging.FileHandler(self.settings.data_dir / "botpulse.log", encoding="utf-8")
+            fh.setFormatter(fmt)
+            root_logger.addHandler(fh)
+        except Exception:
+            pass
 
     def _build_ui(self) -> None:
         style = ttk.Style()
@@ -136,6 +146,52 @@ class BotPulseApp:
         # Logs
         log_frame = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=10, pady=10)
         log_frame.pack(fill="both", expand=True, padx=14, pady=(6, 14))
+
+        log_header = tk.Frame(log_frame, bg="#131a26")
+        log_header.pack(fill="x", pady=(0, 6))
+        tk.Label(log_header, text="Logs & Diagnóstico", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 9, "bold")).pack(side="left")
+
+        tk.Button(
+            log_header,
+            text="📋 Copiar Logs",
+            command=self.copy_logs,
+            bg="#0284c7",
+            fg="#ffffff",
+            activebackground="#0369a1",
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right", padx=(6, 0))
+
+        tk.Button(
+            log_header,
+            text="🧹 Limpar",
+            command=self.clear_logs,
+            bg="#1f293a",
+            fg="#e5e7eb",
+            activebackground="#374151",
+            font=("Segoe UI", 8),
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right", padx=(6, 0))
+
+        tk.Button(
+            log_header,
+            text="🔍 Inspecionar Página",
+            command=self.inspect_page,
+            bg="#7c3aed",
+            fg="#ffffff",
+            activebackground="#6d28d9",
+            font=("Segoe UI", 8, "bold"),
+            relief="flat",
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        ).pack(side="right")
 
         self.log_box = scrolledtext.ScrolledText(
             log_frame,
@@ -232,6 +288,79 @@ class BotPulseApp:
             self.log_box.see("end")
             self.log_box.config(state="disabled")
         self.root.after(200, self._drain_logs)
+
+    def copy_logs(self) -> None:
+        text = self.log_box.get("1.0", "end-1c")
+        self.root.clipboard_clear()
+        self.root.clipboard_append(text)
+        self.root.update()
+        self.status_lbl.config(text="Status: Logs copiados! Cole no chat.", fg="#38bdf8")
+
+    def clear_logs(self) -> None:
+        self.log_box.config(state="normal")
+        self.log_box.delete("1.0", "end")
+        self.log_box.config(state="disabled")
+
+    def inspect_page(self) -> None:
+        """Espião: lê a URL, título, tabelas e botões reais da aba aberta via CDP."""
+        def _run_inspect() -> None:
+            from taskpulse.browser import open_persistent_browser
+
+            async def _do_inspect() -> None:
+                s = load_settings()
+                async with open_persistent_browser(
+                    profile_dir=s.browser_profile_dir,
+                    headless=False,
+                    executable_path=s.browser_executable_path or None,
+                ) as ctx:
+                    logging.info("=== ESPIÃO: %d aba(s) aberta(s) ===", len(ctx.pages))
+                    for i, p in enumerate(ctx.pages):
+                        try:
+                            title = await p.title()
+                        except Exception:
+                            title = "?"
+                        logging.info("Aba %d: url=%s | title=%s", i, p.url, title)
+
+                    page = next(
+                        (p for p in ctx.pages if "taskpul.se" in (p.url or "").lower()),
+                        ctx.pages[0] if ctx.pages else None,
+                    )
+                    if not page:
+                        logging.warning("ESPIÃO: nenhuma aba encontrada.")
+                        return
+
+                    info = await page.evaluate(
+                        """() => {
+                            const tables = document.querySelectorAll('table').length;
+                            const tbodyTr = document.querySelectorAll('table tbody tr').length;
+                            const allTr = document.querySelectorAll('tr').length;
+                            const buttons = Array.from(document.querySelectorAll('button, a'))
+                                .map(el => ({
+                                    tag: el.tagName,
+                                    text: (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 40),
+                                    href: el.getAttribute('href') || ''
+                                }))
+                                .filter(x => x.text.toLowerCase().includes('iniciar') || x.text.toLowerCase().includes('start') || x.href.includes('surfing'))
+                                .slice(0, 12);
+                            const bodySample = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').slice(0, 300);
+                            return { url: location.href, title: document.title, tables, tbodyTr, allTr, buttons, bodySample };
+                        }"""
+                    )
+                    logging.info("ESPIÃO URL: %s", info["url"])
+                    logging.info("ESPIÃO TITLE: %s", info["title"])
+                    logging.info(
+                        "ESPIÃO DOM: tables=%s | tbody_tr=%s | all_tr=%s",
+                        info["tables"], info["tbodyTr"], info["allTr"],
+                    )
+                    logging.info("ESPIÃO BOTÕES/LINKS 'Iniciar/surfing': %s", info["buttons"])
+                    logging.info("ESPIÃO TEXTO (início): %s", info["bodySample"])
+
+            try:
+                asyncio.run(_do_inspect())
+            except Exception as exc:
+                logging.exception("ESPIÃO ERRO: %s", exc)
+
+        threading.Thread(target=_run_inspect, daemon=True).start()
 
     def _on_close(self) -> None:
         self._stop_bot()

@@ -17,6 +17,7 @@ playwright install chromium
 
 echo "[3/4] Garantindo permissão de execução..."
 chmod +x "$PROJECT_DIR/start.sh"
+git config core.fileMode false || true
 
 echo "[4/4] Criando apenas o botão clicável do App na Área de Trabalho..."
 DESKTOP_DIR="$(xdg-user-dir DESKTOP 2>/dev/null || echo "$HOME/Área de Trabalho")"
