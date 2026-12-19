@@ -142,15 +142,60 @@ async def _ensure_logged_in(
 
 
 async def _page_has_captcha(page: Any) -> bool:
+    """Verifica CAPTCHA na página atual (apenas elementos visíveis no TaskPulse)."""
     try:
+        title = (await page.title() or "").lower()
+        if any(token in title for token in ("just a moment", "attention required", "cloudflare")):
+            return True
         body_text = (await page.locator("body").inner_text()).lower()
         if any(token in body_text for token in _CAPTCHA_TOKENS):
             return True
-        if await page.locator("iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile']").count() > 0:
+        iframes = page.locator(
+            "iframe[src*='recaptcha']:visible, iframe[src*='hcaptcha']:visible, iframe[src*='turnstile']:visible"
+        )
+        if await iframes.count() > 0:
             return True
     except Exception:
         return False
     return False
+
+
+_TITLE_TIMER_RE = re.compile(r"\[(\d+)\]")
+_BADGE_TIMER_RE = re.compile(r"\b(\d+)\s*s\b", re.IGNORECASE)
+
+
+async def _read_viewer_remaining_seconds(viewer_page: Any) -> int | None:
+    """Lê os segundos restantes direto do título '[28] TaskPulse Viewer' ou do topo."""
+    try:
+        title = await viewer_page.title() or ""
+        m = _TITLE_TIMER_RE.search(title)
+        if m:
+            return int(m.group(1))
+    except Exception:
+        pass
+
+    try:
+        # Procura o contador numérico curto no cabeçalho superior da página do Viewer
+        header_text = await viewer_page.evaluate(
+            """() => {
+                const topEls = Array.from(document.querySelectorAll('div, span, button, p'))
+                    .filter(el => {
+                        const r = el.getBoundingClientRect();
+                        return r.top >= 0 && r.top < 90 && r.width > 0 && r.width < 160;
+                    })
+                    .map(el => (el.innerText || '').trim())
+                    .filter(t => /^\\d+\\s*s$/i.test(t));
+                return topEls[0] || '';
+            }"""
+        )
+        if header_text:
+            m2 = _BADGE_TIMER_RE.search(header_text)
+            if m2:
+                return int(m2.group(1))
+    except Exception:
+        pass
+
+    return None
 
 
 async def _handle_captcha_if_present(
@@ -163,11 +208,11 @@ async def _handle_captcha_if_present(
     if not await _page_has_captcha(page):
         return True
 
-    logger.warning("CAPTCHA detectado! Aguardando 15s para ver se some sozinho...")
+    logger.warning("CAPTCHA detectado! Aguardando 25s para ver se carrega/some sozinho...")
     if notifier:
-        await notifier.send("⚠️ CAPTCHA detectado! Aguardando 15s para ver se some sozinho...")
+        await notifier.send("⚠️ CAPTCHA detectado! Aguardando 25s para ver se carrega/some sozinho...")
 
-    await asyncio.sleep(15)
+    await asyncio.sleep(25)
     if not await _page_has_captcha(page):
         logger.info("CAPTCHA sumiu sozinho! Continuando.")
         if notifier:
@@ -406,29 +451,84 @@ async def run_browse_watch_cycle(
             if task.kind == "youtube":
                 await _try_start_youtube_player(viewer_page)
 
-            elapsed = 0.0
-            while elapsed < total_wait:
+            # Aguarda o CRONÔMETRO REAL do TaskPulse Viewer chegar a 0
+            # (se o vídeo do YouTube parar para carregar, o timer também pausa e nós esperamos!)
+            max_wait_seconds = task.duration_seconds + 90
+            start_monotonic = asyncio.get_running_loop().time()
+            last_timer_value: int | None = None
+            last_timer_change = start_monotonic
+            saw_real_timer = False
+            timed_out = False
+
+            while True:
                 if stop_event and stop_event.is_set():
                     break
-                if not await _handle_captcha_if_present(viewer_page, notifier, supabase, stop_event=stop_event):
+
+                now = asyncio.get_running_loop().time()
+                elapsed = now - start_monotonic
+                if elapsed >= max_wait_seconds:
+                    logger.warning(
+                        "Tempo máximo de segurança atingido (%.0fs) em '%s'.",
+                        max_wait_seconds,
+                        task.title,
+                    )
+                    timed_out = True
                     break
 
                 await _close_extra_popups(context, list_page, viewer_page)
                 await viewer_page.bring_to_front()
 
-                chunk = min(random.uniform(4.0, 8.0), total_wait - elapsed)
-                await asyncio.sleep(chunk)
-                elapsed += chunk
+                remaining = await _read_viewer_remaining_seconds(viewer_page)
+                if remaining is not None:
+                    saw_real_timer = True
+                    if remaining != last_timer_value:
+                        last_timer_value = remaining
+                        last_timer_change = now
+                        logger.info("Cronômetro real ('%s'): %ds restantes", task.title, remaining)
+                    if remaining <= 0:
+                        logger.info("Cronômetro real chegou a 0! Aplicando extra humano de %.1fs...", extra)
+                        await asyncio.sleep(extra)
+                        break
 
-                if task.kind == "navigation" and elapsed < total_wait - 2.0:
+                    # Se o timer travar por > 25s no mesmo segundo, checa CAPTCHA no TaskPulse
+                    if (now - last_timer_change) > 25:
+                        if not await _handle_captcha_if_present(
+                            viewer_page, notifier, supabase, stop_event=stop_event
+                        ):
+                            timed_out = True
+                            break
+                        last_timer_change = asyncio.get_running_loop().time()
+                else:
+                    # Se não detectou timer no título/topo, usa o tempo calculado completo
+                    if not saw_real_timer and elapsed >= total_wait:
+                        break
+                    # Se já havia visto o timer e ele sumiu após vários segundos, verifica se concluiu
+                    if saw_real_timer and last_timer_value is not None and last_timer_value <= 2:
+                        logger.info("Cronômetro concluído! Aplicando extra humano de %.1fs...", extra)
+                        await asyncio.sleep(extra)
+                        break
+
+                if task.kind == "navigation" and elapsed < task.duration_seconds - 2:
                     try:
                         await viewer_page.mouse.wheel(0, random.randint(120, 320))
                     except Exception:
                         pass
 
+                await asyncio.sleep(random.uniform(2.0, 3.5))
+
             await _close_extra_popups(context, list_page, viewer_page)
             await viewer_page.close()
             await list_page.bring_to_front()
+
+            if timed_out:
+                storage.record_task(
+                    category=f"browse_watch:{task.kind}",
+                    status="failed",
+                    reward_usd=0.0,
+                    task_ref=task.task_id,
+                    details="Timer travado ou timeout de segurança",
+                )
+                continue
 
             storage.record_task(
                 category=f"browse_watch:{task.kind}",
