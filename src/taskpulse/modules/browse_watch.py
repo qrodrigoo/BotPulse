@@ -28,6 +28,9 @@ _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 _CAPTCHA_TOKENS = (
     "captcha",
     "verify you are human",
+    "human verification",
+    "solve the captcha",
+    "verificação humana",
     "não sou um robô",
     "i'm not a robot",
     "cloudflare",
@@ -517,6 +520,15 @@ async def run_browse_watch_cycle(
                 await asyncio.sleep(random.uniform(2.0, 3.5))
 
             await _close_extra_popups(context, list_page, viewer_page)
+
+            # MUITO IMPORTANTE: o TaskPulse pode exibir CAPTCHA exatamente ao zerar o cronômetro!
+            # Verificamos ANTES de fechar a aba para nunca perder a recompensa.
+            if not timed_out:
+                if not await _handle_captcha_if_present(
+                    viewer_page, notifier, supabase, stop_event=stop_event
+                ):
+                    timed_out = True
+
             await viewer_page.close()
             await list_page.bring_to_front()
 
