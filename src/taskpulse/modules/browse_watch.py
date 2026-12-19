@@ -77,13 +77,11 @@ def compute_human_wait_seconds(
     return extra, total
 
 
-def _detect_kind(row_text: str) -> TaskKind | None:
+def _detect_kind(row_text: str) -> TaskKind:
     lowered = row_text.lower()
-    if "visualiza" in lowered or "youtube" in lowered:
+    if any(tok in lowered for tok in ("visualiza", "youtube", "views", "video", "vídeo", "watch")):
         return "youtube"
-    if "navega" in lowered:
-        return "navigation"
-    return None
+    return "navigation"
 
 
 async def _is_login_required(page: Any) -> bool:
@@ -250,10 +248,18 @@ async def _extract_tasks(page: Any) -> list[tuple[SurfingTask, Any]]:
         uuid_match = _UUID_RE.search(row_text)
         task_id = uuid_match.group(0) if uuid_match else f"row-{idx}"
         first_line = row_text.splitlines()[0].strip() if row_text.splitlines() else task_id
-        start_btn = row.locator("button, a").filter(has_text=re.compile(r"Iniciar", re.IGNORECASE)).first
+        start_btn = row.locator("a[href*='/tasks/surfing/']").first
+        if await start_btn.count() == 0:
+            start_btn = row.locator("button, a").filter(has_text=re.compile(r"Iniciar|Start", re.IGNORECASE)).first
 
         if await start_btn.count() == 0:
             continue
+
+        if not uuid_match:
+            href = (await start_btn.get_attribute("href")) or ""
+            href_uuid = _UUID_RE.search(href)
+            if href_uuid:
+                task_id = href_uuid.group(0)
 
         found.append((
             SurfingTask(

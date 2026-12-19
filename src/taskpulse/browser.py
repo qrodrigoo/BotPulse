@@ -81,9 +81,8 @@ async def open_persistent_browser(
             try:
                 yield context
             finally:
+                # Apenas desconecta o Playwright; mantém o navegador real aberto na tela
                 await browser.close()
-                if spawned_proc and spawned_proc.poll() is None:
-                    spawned_proc.terminate()
         else:
             # Fallback para Chromium do Playwright se não houver binário do sistema
             context = await p.chromium.launch_persistent_context(
