@@ -386,22 +386,26 @@ async def run_browse_watch_cycle(
     eligible = [(task, btn) for task, btn in candidates if _is_task_eligible(task, settings)]
     logger.info("Tarefas encontradas: %d | Elegíveis pelos filtros: %d", len(candidates), len(eligible))
 
-    if not eligible:
+    # Se não houver tarefas disponíveis, faz um reload explícito (F5) para confirmar se apareceram novas
+    if not eligible and len(candidates) == 0:
         try:
-            diag = await list_page.evaluate(
-                """() => {
-                    const tables = document.querySelectorAll('table').length;
-                    const tbodyTr = document.querySelectorAll('table tbody tr').length;
-                    const iniciar = Array.from(document.querySelectorAll('button, a'))
-                        .filter(el => /iniciar|start/i.test(el.innerText || ''))
-                        .slice(0, 5)
-                        .map(el => ({ tag: el.tagName, text: (el.innerText || '').trim().slice(0, 30), href: el.getAttribute('href') || '' }));
-                    return { url: location.href, title: document.title, tables, tbodyTr, iniciar };
-                }"""
-            )
-            logger.warning("ESPIÃO (0 tarefas elegíveis): %s", diag)
-        except Exception as exc:
-            logger.warning("ESPIÃO (falha ao diagnosticar): %s", exc)
+            body_low = (await list_page.locator("body").inner_text()).lower()
+        except Exception:
+            body_low = ""
+        if "no matching records" in body_low or "nenhum registro" in body_low or "nenhuma tarefa" in body_low:
+            logger.info("Lista vazia ('No matching records found'). Atualizando página (F5) para conferir novas tarefas...")
+            await list_page.reload(wait_until="domcontentloaded", timeout=30000)
+            await asyncio.sleep(random.uniform(2.0, 3.5))
+            candidates = await _extract_tasks(list_page)
+            eligible = [(task, btn) for task, btn in candidates if _is_task_eligible(task, settings)]
+            logger.info("Após F5 — Tarefas encontradas: %d | Elegíveis: %d", len(candidates), len(eligible))
+
+    if not eligible:
+        if len(candidates) == 0:
+            logger.info("Nenhuma tarefa disponível no momento. Próxima verificação no ciclo seguinte.")
+        else:
+            skipped = [(t.title[:30], t.kind, f"${t.reward_usd:.4f}") for t, _ in candidates]
+            logger.info("Tarefas ignoradas pelos filtros (mín $%.4f): %s", settings.min_reward_usd, skipped)
         return 0
 
     processed = 0
@@ -461,8 +465,16 @@ async def run_browse_watch_cycle(
         )
         viewer_page = None
         try:
+            # Localiza pelo UUID único no href para não quebrar quando linhas anteriores somem da tabela
+            target_btn = list_page.locator(f"a[href*='{task.task_id}']").first
+            if await target_btn.count() == 0:
+                target_btn = start_btn
+                if await target_btn.count() == 0:
+                    logger.info("Tarefa '%s' já não está mais na tabela; pulando.", task.title)
+                    continue
+
             async with context.expect_page(timeout=15000) as new_page_info:
-                await start_btn.click()
+                await target_btn.click(timeout=10000)
 
             viewer_page = await new_page_info.value
             await viewer_page.wait_for_load_state("domcontentloaded", timeout=20000)
