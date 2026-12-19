@@ -213,16 +213,20 @@ async def _handle_captcha_if_present(
     if not await _page_has_captcha(page):
         return True
 
-    logger.warning("CAPTCHA detectado! Aguardando 25s para ver se carrega/some sozinho...")
+    logger.warning("CAPTCHA detectado! Monitorando até 25s para ver se some sozinho...")
     if notifier:
-        await notifier.send("⚠️ CAPTCHA detectado! Aguardando 25s para ver se carrega/some sozinho...")
+        await notifier.send("⚠️ CAPTCHA detectado! Verificando se ele some sozinho...")
 
-    await asyncio.sleep(25)
-    if not await _page_has_captcha(page):
-        logger.info("CAPTCHA sumiu sozinho! Continuando.")
-        if notifier:
-            await notifier.send("✅ CAPTCHA sumiu sozinho! Continuando.")
-        return True
+    # Checa a cada 2s durante 25s para retomar IMEDIATAMENTE se sumir antes
+    for _ in range(12):
+        if stop_event and stop_event.is_set():
+            raise BotStoppedByUser()
+        await asyncio.sleep(2)
+        if not await _page_has_captcha(page):
+            logger.info("CAPTCHA sumiu sozinho! Continuando imediatamente.")
+            if notifier:
+                await notifier.send("✅ CAPTCHA sumiu sozinho! Continuando normalmente.")
+            return True
 
     if not notifier or not notifier.enabled:
         logger.warning(
@@ -237,7 +241,16 @@ async def _handle_captcha_if_present(
                 logger.info("CAPTCHA resolvido manualmente! Continuando.")
                 return True
 
-    decision = await notifier.ask_captcha_decision()
+    async def _is_cleared() -> bool:
+        if stop_event and stop_event.is_set():
+            raise BotStoppedByUser()
+        return not await _page_has_captcha(page)
+
+    decision = await notifier.ask_captcha_decision(check_cleared=_is_cleared)
+    if decision == "cleared":
+        logger.info("CAPTCHA sumiu sozinho enquanto aguardava resposta! Continuando.")
+        await notifier.send("✅ CAPTCHA sumiu sozinho! Pode deixar que eu já continuei.")
+        return True
     if decision == "stop":
         await notifier.send("🛑 Bot parado conforme solicitado.")
         if supabase:

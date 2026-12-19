@@ -2,9 +2,12 @@
 
 import asyncio
 import logging
+from typing import Awaitable, Callable
 import httpx
 
 logger = logging.getLogger(__name__)
+# Evita spam de URLs HTTP (e exposição do token do bot) nos logs da interface
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 class TelegramNotifier:
@@ -47,21 +50,27 @@ class TelegramNotifier:
             pass
         return 0
 
-    async def ask_captcha_decision(self, timeout_seconds: int = 600) -> str:
+    async def ask_captcha_decision(
+        self,
+        timeout_seconds: int = 600,
+        check_cleared: Callable[[], Awaitable[bool]] | None = None,
+    ) -> str:
         """Envia pergunta interativa com botões 'Vou resolver' / 'Não vou resolver'.
 
-        Retorna 'resolve' ou 'stop'.
+        Se 'check_cleared' retornar True enquanto aguarda resposta, retorna 'cleared'.
+        Retorna 'resolve', 'stop' ou 'cleared'.
         """
         if not self.enabled:
             return "stop"
 
-        async with httpx.AsyncClient(timeout=20.0) as client:
+        async with httpx.AsyncClient(timeout=15.0) as client:
             last_id = await self._get_last_update_id(client)
             payload = {
                 "chat_id": self.chat_id,
                 "text": (
-                    "🚨 CAPTCHA não sumiu sozinho no centralrr!\n"
-                    "O que você quer fazer?"
+                    "🚨 CAPTCHA ainda ativo no centralrr!\n"
+                    "O que você quer fazer?\n"
+                    "(Se ele sumir sozinho, eu continuo automático.)"
                 ),
                 "reply_markup": {
                     "inline_keyboard": [
@@ -82,8 +91,15 @@ class TelegramNotifier:
             waited = 0
             offset = last_id + 1 if last_id else None
             while waited < timeout_seconds:
+                if check_cleared is not None:
+                    try:
+                        if await check_cleared():
+                            return "cleared"
+                    except Exception:
+                        pass
+
                 try:
-                    params: dict[str, object] = {"timeout": 10}
+                    params: dict[str, object] = {"timeout": 3}
                     if offset is not None:
                         params["offset"] = offset
                     upd = await client.get(self._api("getUpdates"), params=params)
@@ -106,7 +122,7 @@ class TelegramNotifier:
                             return "stop"
                 except Exception as exc:
                     logger.debug("Erro ao aguardar resposta no Telegram: %s", exc)
-                await asyncio.sleep(2)
-                waited += 12
+                await asyncio.sleep(1)
+                waited += 4
 
         return "stop"
