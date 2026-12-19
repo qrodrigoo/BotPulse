@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import replace
 import logging
+import os
 import queue
 import subprocess
 import threading
@@ -41,6 +42,7 @@ class BotPulseApp:
         self.worker_thread: threading.Thread | None = None
         self.stop_event: asyncio.Event | None = None
         self.worker_loop: asyncio.AbstractEventLoop | None = None
+        self._closing = False
 
         self._setup_logging()
         self._build_ui()
@@ -269,11 +271,15 @@ class BotPulseApp:
             self.worker_loop.call_soon_threadsafe(self.stop_event.set)
 
     def _on_worker_finished(self) -> None:
+        if self._closing:
+            return
         self.toggle_btn.config(text="▶ Ativar", bg="#22c55e", fg="#052e16", activebackground="#16a34a")
         self.status_lbl.config(text="Status: Parado", fg="#9ca3af")
         self._refresh_stats()
 
     def _refresh_stats(self) -> None:
+        if self._closing:
+            return
         s = self.storage.get_summary()
         self.stats_lbl.config(
             text=f"Hoje: {s['today_count']} tarefas (${s['today_usd']:.4f})   |   Total geral: {s['total_count']} tarefas (${s['total_usd']:.4f})"
@@ -281,6 +287,8 @@ class BotPulseApp:
         self.root.after(5000, self._refresh_stats)
 
     def _drain_logs(self) -> None:
+        if self._closing:
+            return
         while not self.log_queue.empty():
             line = self.log_queue.get_nowait()
             self.log_box.config(state="normal")
@@ -363,8 +371,14 @@ class BotPulseApp:
         threading.Thread(target=_run_inspect, daemon=True).start()
 
     def _on_close(self) -> None:
+        self._closing = True
         self._stop_bot()
-        self.root.destroy()
+        try:
+            self.root.quit()
+            self.root.destroy()
+        except Exception:
+            pass
+        os._exit(0)
 
 
 def launch_app() -> None:
