@@ -28,6 +28,8 @@ _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]
 _CAPTCHA_TOKENS = (
     "captcha",
     "verify you are human",
+    "verify you're human",
+    "complete the captcha",
     "human verification",
     "solve the captcha",
     "verificação humana",
@@ -223,7 +225,17 @@ async def _handle_captcha_if_present(
         return True
 
     if not notifier or not notifier.enabled:
-        return False
+        logger.warning(
+            "CAPTCHA ainda ativo e Telegram não está configurado no .env! "
+            "Mantendo a aba aberta até você resolver manualmente..."
+        )
+        while True:
+            if stop_event and stop_event.is_set():
+                raise BotStoppedByUser()
+            await asyncio.sleep(3)
+            if not await _page_has_captcha(page):
+                logger.info("CAPTCHA resolvido manualmente! Continuando.")
+                return True
 
     decision = await notifier.ask_captcha_decision()
     if decision == "stop":
