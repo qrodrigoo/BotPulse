@@ -77,20 +77,30 @@ async def _is_post_liked(li_page: Any) -> bool:
         return bool(
             await li_page.evaluate(
                 """() => {
-                    const btns = Array.from(document.querySelectorAll('button'));
+                    const root = document.querySelector('section[aria-label="Primary content"]') || document.querySelector('main') || document.body;
+                    const btns = Array.from(root.querySelectorAll('button, [role="button"]'));
                     return btns.some(btn => {
                         const r = btn.getBoundingClientRect();
                         if (r.width === 0 || r.height === 0) return false;
                         const label = (btn.getAttribute('aria-label') || '').toLowerCase();
                         const pressed = btn.getAttribute('aria-pressed') === 'true';
                         const cls = (btn.className || '').toString().toLowerCase();
+                        if (label.includes('comment') || label.includes('repost') || label.includes('share') || label.includes('send')) return false;
                         const isLikeBtn =
                             label.includes('like') ||
                             label.includes('gostar') ||
                             label.includes('curtir') ||
+                            label.includes('reaction button state') ||
                             cls.includes('react-button__trigger');
                         if (!isLikeBtn) return false;
-                        return pressed || label.startsWith('unreact') || label.startsWith('unlike') || label.includes('remover');
+                        return (
+                            pressed ||
+                            label.startsWith('unreact') ||
+                            label.startsWith('unlike') ||
+                            label.includes('remover') ||
+                            label.includes('reaction button state: like') ||
+                            label.includes('reaction button state: love')
+                        );
                     });
                 }"""
             )
@@ -100,7 +110,7 @@ async def _is_post_liked(li_page: Any) -> bool:
 
 
 async def _like_and_confirm(li_page: Any, max_wait_seconds: int = 35) -> str:
-    """Aguarda o LinkedIn carregar (até 35s), clica no Like e confirma azul/ativo.
+    """Rola se preciso, aguarda o LinkedIn carregar (até 35s), clica no Like e confirma azul.
 
     Retorna 'liked', 'already' ou 'not_found'.
     """
@@ -114,19 +124,32 @@ async def _like_and_confirm(li_page: Any, max_wait_seconds: int = 35) -> str:
             clicked = bool(
                 await li_page.evaluate(
                     """() => {
-                        const btns = Array.from(document.querySelectorAll('button'));
+                        const root = document.querySelector('section[aria-label="Primary content"]') || document.querySelector('main') || document.body;
+                        const btns = Array.from(root.querySelectorAll('button, [role="button"]'));
                         const target = btns.find(btn => {
                             const r = btn.getBoundingClientRect();
                             if (r.width === 0 || r.height === 0) return false;
                             const label = (btn.getAttribute('aria-label') || '').toLowerCase();
                             const cls = (btn.className || '').toString().toLowerCase();
-                            if (label.includes('comment') || label.includes('repost') || label.includes('share') || label.includes('send')) return false;
+                            const txt = (btn.innerText || '').trim().toLowerCase();
+                            if (
+                                label.includes('comment') ||
+                                label.includes('repost') ||
+                                label.includes('share') ||
+                                label.includes('send') ||
+                                label.includes('who reacted') ||
+                                label.includes('reactions') ||
+                                label.includes('view ') ||
+                                label.includes('follow')
+                            ) return false;
                             return (
                                 cls.includes('react-button__trigger') ||
+                                label.includes('reaction button state') ||
                                 label.startsWith('react like') ||
                                 label.startsWith('reagir gostar') ||
-                                (btn.innerText || '').trim().toLowerCase() === 'like' ||
-                                (btn.innerText || '').trim().toLowerCase() === 'gostar'
+                                label.includes('like this post') ||
+                                txt === 'like' ||
+                                txt === 'gostar'
                             );
                         });
                         if (!target) return false;
@@ -142,18 +165,31 @@ async def _like_and_confirm(li_page: Any, max_wait_seconds: int = 35) -> str:
         if clicked:
             break
 
+        # Rola para baixo em posts longos para revelar a barra de reação
+        try:
+            await li_page.evaluate("() => window.scrollBy(0, 450)")
+        except Exception:
+            pass
+
         await asyncio.sleep(2.0)
         waited += 2
 
     if not clicked:
         try:
             sample = await li_page.evaluate(
-                """() => Array.from(document.querySelectorAll('button'))
-                    .map(b => (b.getAttribute('aria-label') || b.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 30))
-                    .filter(Boolean)
-                    .slice(0, 12)"""
+                """() => {
+                    const root = document.querySelector('section[aria-label="Primary content"]') || document.querySelector('main') || document.body;
+                    return Array.from(root.querySelectorAll('button, [role="button"]'))
+                        .map(b => ({
+                            label: (b.getAttribute('aria-label') || '').slice(0, 45),
+                            text: (b.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 25),
+                            pressed: b.getAttribute('aria-pressed')
+                        }))
+                        .filter(x => x.label || x.text)
+                        .slice(0, 15);
+                }"""
             )
-            logger.info("[LinkedIn Likes] Botões encontrados após %ds: %s", max_wait_seconds, sample)
+            logger.info("[LinkedIn Likes] Botões em Primary content após %ds: %s", max_wait_seconds, sample)
         except Exception:
             pass
         return "not_found"
