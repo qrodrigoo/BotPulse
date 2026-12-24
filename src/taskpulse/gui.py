@@ -151,22 +151,47 @@ class BotPulseApp:
         social_tab = tk.Frame(self.notebook, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
         self.notebook.add(social_tab, text="🧩 Tarefas Sociais (Extensão)")
 
-        tk.Label(social_tab, text="Ações sociais (requer extensão TaskPulse Task Verifier):", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        tk.Label(
+            social_tab,
+            text="Ações sociais (requer extensão TaskPulse Task Verifier):",
+            bg="#131a26",
+            fg="#9ca3af",
+            font=("Segoe UI", 9, "bold"),
+        ).pack(anchor="w", pady=(0, 6))
 
         self.ig_comments_var = tk.BooleanVar(value=True)
         self.ig_followers_var = tk.BooleanVar(value=True)
         self.ig_likes_var = tk.BooleanVar(value=True)
+        self.le_likes_var = tk.BooleanVar(value=True)
         self.social_dry_var = tk.BooleanVar(value=False)
 
-        ttk.Checkbutton(social_tab, text="IG Comentários", variable=self.ig_comments_var).grid(row=1, column=0, sticky="w", padx=(0, 14))
-        ttk.Checkbutton(social_tab, text="IG Seguidores", variable=self.ig_followers_var).grid(row=1, column=1, sticky="w", padx=(0, 14))
-        ttk.Checkbutton(social_tab, text="IG Curtidas", variable=self.ig_likes_var).grid(row=1, column=2, sticky="w", padx=(0, 14))
-        ttk.Checkbutton(social_tab, text="Modo Simulação", variable=self.social_dry_var).grid(row=1, column=3, sticky="w")
+        checks_grid = tk.Frame(social_tab, bg="#131a26")
+        checks_grid.pack(fill="x", anchor="w")
 
-        tk.Label(social_tab, text="Fila automática: após 5 pulos/erros seguidos ou fim da lista, avisa no Telegram e muda para a próxima. Em breve: LinkedIn, Quora, Reddit, TikTok, Twitter/X", bg="#131a26", fg="#6b7280", font=("Segoe UI", 8)).grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        # Coluna 1: Instagram
+        tk.Label(checks_grid, text="Instagram", bg="#131a26", fg="#38bdf8", font=("Segoe UI", 8, "bold")).grid(row=0, column=0, sticky="w", padx=(0, 28))
+        ttk.Checkbutton(checks_grid, text="Comentários", variable=self.ig_comments_var).grid(row=1, column=0, sticky="w", padx=(0, 28))
+        ttk.Checkbutton(checks_grid, text="Seguidores", variable=self.ig_followers_var).grid(row=2, column=0, sticky="w", padx=(0, 28))
+        ttk.Checkbutton(checks_grid, text="Curtidas", variable=self.ig_likes_var).grid(row=3, column=0, sticky="w", padx=(0, 28))
+
+        # Coluna 2: LinkedIn
+        tk.Label(checks_grid, text="LinkedIn", bg="#131a26", fg="#38bdf8", font=("Segoe UI", 8, "bold")).grid(row=0, column=1, sticky="w", padx=(0, 28))
+        ttk.Checkbutton(checks_grid, text="Curtidas (le-likes)", variable=self.le_likes_var).grid(row=1, column=1, sticky="w", padx=(0, 28))
+
+        # Coluna 3: Opções
+        tk.Label(checks_grid, text="Opções", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 8, "bold")).grid(row=0, column=2, sticky="w")
+        ttk.Checkbutton(checks_grid, text="Modo Simulação", variable=self.social_dry_var).grid(row=1, column=2, sticky="w")
+
+        tk.Label(
+            social_tab,
+            text="Fila automática: após 5 pulos/erros seguidos ou fim da lista, avisa no Telegram e muda para a próxima.",
+            bg="#131a26",
+            fg="#6b7280",
+            font=("Segoe UI", 8),
+        ).pack(anchor="w", pady=(8, 0))
 
         srow2 = tk.Frame(social_tab, bg="#131a26")
-        srow2.grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+        srow2.pack(fill="x", anchor="w", pady=(8, 0))
 
         tk.Label(srow2, text="Rodar por (minutos, 0 = contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.social_minutes_var = tk.StringVar(value="0")
@@ -288,6 +313,7 @@ class BotPulseApp:
             enable_ig_comments = self.ig_comments_var.get()
             enable_ig_followers = self.ig_followers_var.get()
             enable_ig_likes = self.ig_likes_var.get()
+            enable_le_likes = self.le_likes_var.get()
 
             self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
             self.status_lbl.config(text="Status: Rodando (Tarefas Sociais)...", fg="#22c55e")
@@ -304,6 +330,7 @@ class BotPulseApp:
                             enable_ig_comments=enable_ig_comments,
                             enable_ig_followers=enable_ig_followers,
                             enable_ig_likes=enable_ig_likes,
+                            enable_le_likes=enable_le_likes,
                             max_per_hour=max_hour,
                             max_runtime_minutes=minutes,
                             stop_event=self.stop_event,
