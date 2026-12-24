@@ -102,6 +102,22 @@ async def _cancel_modal_if_open(page: Any) -> None:
         pass
 
 
+async def _cancel_and_hide_if_in_progress(page: Any) -> bool:
+    """Se houver banner 'Task in progress...', clica em 'Cancel and Hide' para liberar."""
+    try:
+        btn = page.locator("button, a").filter(
+            has_text=re.compile(r"Cancel and Hide|Cancelar e Ocultar", re.IGNORECASE)
+        ).first
+        if await btn.count() > 0 and await btn.is_visible():
+            await btn.click(timeout=4000)
+            logger.info("[IG Comments] Botão 'Cancel and Hide' clicado para liberar e ocultar tarefa.")
+            await asyncio.sleep(1.5)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 async def _open_comment_box_if_needed(ig_page: Any) -> Any | None:
     """Encontra o campo de comentário no Instagram (post /p/ ou reel /reels/)."""
     # Se já estiver visível, retorna direto
@@ -223,6 +239,9 @@ async def run_ig_comments_cycle(
     if not await _handle_captcha_if_present(list_page, notifier, supabase, stop_event=stop_event):
         return 0
 
+    # Libera qualquer tarefa anterior que tenha ficado presa como "Task in progress..."
+    await _cancel_and_hide_if_in_progress(list_page)
+
     candidates = await _extract_ig_comment_tasks(list_page)
     logger.info("[IG Comments] Tarefas encontradas: %d", len(candidates))
 
@@ -275,25 +294,28 @@ async def run_ig_comments_cycle(
         await asyncio.sleep(random.uniform(3.0, 5.0))
 
         if await _comments_disabled(ig_page):
-            logger.warning("[IG Comments] Comentários desativados/indisponíveis em '%s'. Pulando.", task.title)
+            logger.warning("[IG Comments] Comentários desativados/limitados em '%s'. Ocultando e pulando.", task.title)
             await ig_page.close()
             await list_page.bring_to_front()
-            storage.record_task("social:ig_comments", "skipped", 0.0, details="Comentários desativados")
+            await _cancel_and_hide_if_in_progress(list_page)
+            storage.record_task("social:ig_comments", "skipped", 0.0, details="Comentários desativados/limitados")
             return 0
 
         box = await _open_comment_box_if_needed(ig_page)
         if box is None:
-            logger.warning("[IG Comments] Campo de comentário não apareceu em '%s' (%s). Fechando e pulando.", task.title, ig_page.url)
+            logger.warning("[IG Comments] Campo de comentário não apareceu em '%s' (%s). Fechando e ocultando.", task.title, ig_page.url)
             await ig_page.close()
             await list_page.bring_to_front()
+            await _cancel_and_hide_if_in_progress(list_page)
             storage.record_task("social:ig_comments", "skipped", 0.0, details="Campo de comentário ausente")
             return 0
 
         ok = await _publish_and_verify_comment(ig_page, box, comment_text)
         if not ok:
-            logger.warning("[IG Comments] Não consegui confirmar se o comentário foi publicado em '%s'. Fechando sem registrar ganho.", task.title)
+            logger.warning("[IG Comments] Não consegui confirmar se o comentário foi publicado em '%s'. Fechando e ocultando.", task.title)
             await ig_page.close()
             await list_page.bring_to_front()
+            await _cancel_and_hide_if_in_progress(list_page)
             storage.record_task("social:ig_comments", "failed", 0.0, details="Não confirmado no DOM")
             return 0
 
