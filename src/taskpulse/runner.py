@@ -8,6 +8,7 @@ import time
 from taskpulse.browser import open_persistent_browser
 from taskpulse.config import Settings
 from taskpulse.modules.browse_watch import BotStoppedByUser, run_browse_watch_cycle
+from taskpulse.modules.social_ig_comments import run_ig_comments_cycle
 from taskpulse.notifier import TelegramNotifier
 from taskpulse.storage import TaskStorage
 from taskpulse.supabase_sync import SupabaseSync
@@ -100,6 +101,77 @@ async def run_loop(
             wait_seconds = min(wait_seconds, max(1, int(remaining)))
 
         logger.info("Próxima verificação em %ds...", wait_seconds)
+        for _ in range(wait_seconds):
+            if stop_event and stop_event.is_set():
+                break
+            await asyncio.sleep(1)
+
+
+async def run_social_loop(
+    settings: Settings,
+    enable_ig_comments: bool = True,
+    max_per_hour: int = 10,
+    max_runtime_minutes: int = 0,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Executa ciclos de Tarefas Sociais (com extensão TaskPulse Task Verifier)."""
+    storage = TaskStorage(settings.db_path)
+    notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
+    supabase = SupabaseSync(settings.supabase_url, settings.supabase_anon_key, settings.device_id)
+    deadline = (time.monotonic() + max_runtime_minutes * 60) if max_runtime_minutes > 0 else None
+
+    limit_msg = f" por {max_runtime_minutes} min" if max_runtime_minutes > 0 else " (contínuo)"
+    await notifier.send(f"💬 BotPulse Social iniciado{limit_msg}.")
+
+    while True:
+        if stop_event and stop_event.is_set():
+            break
+        if deadline and time.monotonic() >= deadline:
+            logger.info("[Social] Tempo limite de %d min atingido.", max_runtime_minutes)
+            await notifier.send(f"⏱️ BotPulse Social finalizado após {max_runtime_minutes} min.")
+            break
+
+        try:
+            if not await supabase.is_device_enabled():
+                logger.info("[Social] PC desativado pelo painel remoto.")
+                await supabase.send_heartbeat("Pausado pelo painel")
+            else:
+                await supabase.send_heartbeat("Executando tarefas sociais")
+                async with open_persistent_browser(
+                    profile_dir=settings.browser_profile_dir,
+                    headless=False,
+                    executable_path=settings.browser_executable_path or None,
+                ) as context:
+                    if enable_ig_comments:
+                        await run_ig_comments_cycle(
+                            context,
+                            settings,
+                            storage,
+                            max_per_hour=max_per_hour,
+                            notifier=notifier,
+                            supabase=supabase,
+                            stop_event=stop_event,
+                        )
+                await supabase.send_heartbeat("Ocioso (Social)")
+        except BotStoppedByUser:
+            logger.info("[Social] Loop encerrado pelo usuário.")
+            break
+        except Exception as exc:
+            logger.exception("[Social] Erro inesperado no ciclo: %s", exc)
+            await notifier.send(f"🚨 Erro no BotPulse Social: {exc}")
+
+        if stop_event and stop_event.is_set():
+            break
+
+        # Pausa mais longa e humana para proteger as contas sociais
+        wait_seconds = random.randint(25, 55)
+        if deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                continue
+            wait_seconds = min(wait_seconds, max(1, int(remaining)))
+
+        logger.info("[Social] Pausa humana de %ds antes do próximo ciclo...", wait_seconds)
         for _ in range(wait_seconds):
             if stop_event and stop_event.is_set():
                 break

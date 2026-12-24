@@ -12,7 +12,7 @@ from tkinter import scrolledtext, ttk
 
 from taskpulse.browser import DEFAULT_CDP_PORT, _find_browser_executable
 from taskpulse.config import Settings, load_settings
-from taskpulse.runner import run_loop
+from taskpulse.runner import run_loop, run_social_loop
 from taskpulse.storage import TaskStorage
 
 
@@ -113,9 +113,17 @@ class BotPulseApp:
         )
         self.browser_btn.pack(side="right")
 
-        # Painel de opções
-        opts = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
-        opts.pack(fill="x", padx=14, pady=6)
+        # Abas: Sites/Visualizações e Tarefas Sociais (Extensão)
+        style.configure("TNotebook", background="#0b0f17", borderwidth=0)
+        style.configure("TNotebook.Tab", background="#1f293a", foreground="#9ca3af", padding=[14, 6], font=("Segoe UI", 9, "bold"))
+        style.map("TNotebook.Tab", background=[("selected", "#131a26")], foreground=[("selected", "#38bdf8")])
+
+        self.notebook = ttk.Notebook(self.root)
+        self.notebook.pack(fill="x", padx=14, pady=6)
+
+        # --- Aba 1: Sites / Visualizações ---
+        opts = tk.Frame(self.notebook, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
+        self.notebook.add(opts, text="🌐 Sites / Visualizações")
 
         tk.Label(opts, text="Serviços ativos:", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, sticky="w", pady=(0, 6))
 
@@ -138,6 +146,31 @@ class BotPulseApp:
         tk.Label(row2, text="Máx. tarefas/hora:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.max_hour_var = tk.StringVar(value=str(self.settings.max_tasks_per_hour))
         tk.Entry(row2, textvariable=self.max_hour_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 0))
+
+        # --- Aba 2: Tarefas Sociais (Extensão) ---
+        social_tab = tk.Frame(self.notebook, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
+        self.notebook.add(social_tab, text="🧩 Tarefas Sociais (Extensão)")
+
+        tk.Label(social_tab, text="Ações sociais (requer extensão TaskPulse Task Verifier):", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+
+        self.ig_comments_var = tk.BooleanVar(value=True)
+        self.social_dry_var = tk.BooleanVar(value=False)
+
+        ttk.Checkbutton(social_tab, text="Instagram — Comentários (ig-comments)", variable=self.ig_comments_var).grid(row=1, column=0, sticky="w", padx=(0, 18))
+        ttk.Checkbutton(social_tab, text="Modo Simulação (não publica)", variable=self.social_dry_var).grid(row=1, column=1, sticky="w")
+
+        tk.Label(social_tab, text="Em breve: IG Seguidores/Curtidas, LinkedIn, Quora, Reddit, TikTok, Twitter/X", bg="#131a26", fg="#6b7280", font=("Segoe UI", 8)).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        srow2 = tk.Frame(social_tab, bg="#131a26")
+        srow2.grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
+
+        tk.Label(srow2, text="Rodar por (minutos, 0 = contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        self.social_minutes_var = tk.StringVar(value="0")
+        tk.Entry(srow2, textvariable=self.social_minutes_var, width=6, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 18))
+
+        tk.Label(srow2, text="Máx. ações/hora:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        self.social_max_hour_var = tk.StringVar(value="10")
+        tk.Entry(srow2, textvariable=self.social_max_hour_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 0))
 
         # Resumo de ganhos
         stats = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=10)
@@ -232,6 +265,51 @@ class BotPulseApp:
             self._start_bot()
 
     def _start_bot(self) -> None:
+        current_tab = self.notebook.index(self.notebook.select())
+
+        if current_tab == 1:
+            # Aba 2: Tarefas Sociais (Extensão)
+            try:
+                minutes = max(0, int(self.social_minutes_var.get().strip() or "0"))
+                max_hour = max(1, int(self.social_max_hour_var.get().strip() or "10"))
+            except ValueError:
+                logging.error("Informe números válidos em minutos e máximo por hora (Social).")
+                return
+
+            run_settings = replace(
+                load_settings(),
+                dry_run=self.social_dry_var.get(),
+                headless=False,
+            )
+            enable_ig = self.ig_comments_var.get()
+
+            self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
+            self.status_lbl.config(text="Status: Rodando (Tarefas Sociais)...", fg="#22c55e")
+
+            def _social_runner() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self.worker_loop = loop
+                self.stop_event = asyncio.Event()
+                try:
+                    loop.run_until_complete(
+                        run_social_loop(
+                            run_settings,
+                            enable_ig_comments=enable_ig,
+                            max_per_hour=max_hour,
+                            max_runtime_minutes=minutes,
+                            stop_event=self.stop_event,
+                        )
+                    )
+                finally:
+                    loop.close()
+                    self.root.after(0, self._on_worker_finished)
+
+            self.worker_thread = threading.Thread(target=_social_runner, daemon=True)
+            self.worker_thread.start()
+            return
+
+        # Aba 1: Sites / Visualizações
         try:
             minutes = max(0, int(self.minutes_var.get().strip() or "0"))
             max_hour = max(1, int(self.max_hour_var.get().strip() or "15"))
@@ -249,7 +327,7 @@ class BotPulseApp:
         )
 
         self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
-        self.status_lbl.config(text="Status: Rodando...", fg="#22c55e")
+        self.status_lbl.config(text="Status: Rodando (Sites/Visualizações)...", fg="#22c55e")
 
         def _runner() -> None:
             loop = asyncio.new_event_loop()
