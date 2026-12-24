@@ -86,18 +86,40 @@ async def _extract_ig_follower_tasks(page: Any) -> list[tuple[IgFollowerTask, An
 
 
 async def _is_already_following(ig_page: Any) -> bool:
-    btn = ig_page.locator("button, div[role='button']").filter(
-        has_text=re.compile(r"\b(Following|Requested|Seguindo|Solicitado)\b", re.IGNORECASE)
-    ).first
+    """Verifica no cabeçalho do perfil se o botão já mostra Following/Requested/Seguindo."""
     try:
-        if await btn.count() > 0 and await btn.is_visible():
-            # Evita falso-positivo caso algum texto longo contenha a palavra
-            txt = (await btn.inner_text()).strip()
-            if len(txt) <= 25:
-                return True
+        return bool(
+            await ig_page.evaluate(
+                """() => {
+                    const root = document.querySelector('header') || document.body;
+                    const els = Array.from(root.querySelectorAll('button, [role="button"], span, div'));
+                    return els.some(el => {
+                        const r = el.getBoundingClientRect();
+                        if (r.width === 0 || r.height === 0) return false;
+                        const t = (el.innerText || '').trim().toLowerCase();
+                        if (t.length > 20 || /\\d/.test(t)) return false;
+                        return ['following', 'requested', 'seguindo', 'solicitado'].includes(t);
+                    });
+                }"""
+            )
+        )
     except Exception:
-        pass
-    return False
+        return False
+
+
+async def _debug_header_buttons(ig_page: Any) -> list[str]:
+    try:
+        return await ig_page.evaluate(
+            """() => {
+                const root = document.querySelector('header') || document.body;
+                return Array.from(root.querySelectorAll('button, [role="button"]'))
+                    .map(el => (el.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 25))
+                    .filter(Boolean)
+                    .slice(0, 10);
+            }"""
+        )
+    except Exception:
+        return []
 
 
 async def _follow_and_confirm(ig_page: Any) -> str:
@@ -105,13 +127,14 @@ async def _follow_and_confirm(ig_page: Any) -> str:
     if await _is_already_following(ig_page):
         return "already"
 
-    follow_btn = ig_page.locator("button, div[role='button']").filter(
+    follow_btn = ig_page.locator("header button, header [role='button'], button, [role='button']").filter(
         has_text=re.compile(r"^\s*(Follow|Seguir|Follow Back|Seguir de volta)\s*$", re.IGNORECASE)
     ).first
     try:
         await follow_btn.wait_for(state="visible", timeout=8000)
         await follow_btn.click(timeout=5000)
     except Exception:
+        logger.info("[IG Followers] Botões no header: %s", await _debug_header_buttons(ig_page))
         return "not_found"
 
     # Aguarda confirmação visual de 'Following' / 'Requested' / 'Seguindo'
@@ -120,7 +143,8 @@ async def _follow_and_confirm(ig_page: Any) -> str:
         if await _is_already_following(ig_page):
             return "followed"
 
-    # Se o botão 'Follow' sumiu depois do clique, considera seguido com sucesso
+    # Se não achou 'Following' após clicar, loga os botões reais para diagnóstico
+    logger.info("[IG Followers] Após clique, botões no header: %s", await _debug_header_buttons(ig_page))
     try:
         if await follow_btn.count() == 0 or not await follow_btn.is_visible():
             return "followed"
