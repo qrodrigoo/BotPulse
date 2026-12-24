@@ -130,14 +130,20 @@ class BotPulseApp:
         self.nav_var = tk.BooleanVar(value=self.settings.enable_navigation_tasks)
         self.yt_var = tk.BooleanVar(value=self.settings.enable_youtube_tasks)
         self.dry_var = tk.BooleanVar(value=False)
+        self.fallback_social_var = tk.BooleanVar(value=True)
 
         ttk.Checkbutton(opts, text="Navegação (Sites)", variable=self.nav_var).grid(row=1, column=0, sticky="w", padx=(0, 18))
         ttk.Checkbutton(opts, text="Visualizações (YouTube)", variable=self.yt_var).grid(row=1, column=1, sticky="w", padx=(0, 18))
         ttk.Checkbutton(opts, text="Modo Simulação (não clica)", variable=self.dry_var).grid(row=1, column=2, sticky="w")
+        ttk.Checkbutton(
+            opts,
+            text="Se acabar sites, pular para Tarefas Sociais selecionadas",
+            variable=self.fallback_social_var,
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         # Timer e limite por hora
         row2 = tk.Frame(opts, bg="#131a26")
-        row2.grid(row=2, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        row2.grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
         tk.Label(row2, text="Rodar por (minutos, 0 = contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.minutes_var = tk.StringVar(value="0")
@@ -361,6 +367,22 @@ class BotPulseApp:
             headless=False,
         )
 
+        fallback_queue: list[str] = []
+        social_max_hour = 10
+        if self.fallback_social_var.get():
+            if self.ig_comments_var.get():
+                fallback_queue.append("ig_comments")
+            if self.ig_followers_var.get():
+                fallback_queue.append("ig_followers")
+            if self.ig_likes_var.get():
+                fallback_queue.append("ig_likes")
+            if self.le_likes_var.get():
+                fallback_queue.append("le_likes")
+            try:
+                social_max_hour = max(1, int(self.social_max_hour_var.get().strip() or "10"))
+            except ValueError:
+                social_max_hour = 10
+
         self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
         self.status_lbl.config(text="Status: Rodando (Sites/Visualizações)...", fg="#22c55e")
 
@@ -370,7 +392,15 @@ class BotPulseApp:
             self.worker_loop = loop
             self.stop_event = asyncio.Event()
             try:
-                loop.run_until_complete(run_loop(run_settings, max_runtime_minutes=minutes, stop_event=self.stop_event))
+                loop.run_until_complete(
+                    run_loop(
+                        run_settings,
+                        max_runtime_minutes=minutes,
+                        stop_event=self.stop_event,
+                        fallback_social_queue=fallback_queue,
+                        social_max_per_hour=social_max_hour,
+                    )
+                )
             finally:
                 loop.close()
                 self.root.after(0, self._on_worker_finished)

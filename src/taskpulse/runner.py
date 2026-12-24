@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 async def run_once(
     settings: Settings,
     stop_event: asyncio.Event | None = None,
-) -> None:
-    """Executa um ciclo único respeitando cotas, painel remoto e navegador CDP."""
+) -> int:
+    """Executa um ciclo único de Sites/Visualizações e retorna tarefas processadas."""
     storage = TaskStorage(settings.db_path)
     notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
     supabase = SupabaseSync(settings.supabase_url, settings.supabase_anon_key, settings.device_id)
@@ -31,7 +31,7 @@ async def run_once(
     if not await supabase.is_device_enabled():
         logger.info("PC '%s' está desativado pelo painel remoto.", settings.device_id)
         await supabase.send_heartbeat("Pausado pelo painel")
-        return
+        return -1
 
     allowed, reason = storage.can_run_more(
         max_per_hour=settings.max_tasks_per_hour,
@@ -41,17 +41,18 @@ async def run_once(
         logger.info("Execução pausada: %s", reason)
         await supabase.send_heartbeat(reason)
         await notifier.send(f"[BotPulse] Pausa automática: {reason}")
-        return
+        return -1
 
     await supabase.send_heartbeat("Analisando tarefas")
 
+    processed = 0
     async with open_persistent_browser(
         profile_dir=settings.browser_profile_dir,
         headless=settings.headless,
         executable_path=settings.browser_executable_path or None,
     ) as context:
         if settings.enable_browse_watch:
-            await run_browse_watch_cycle(
+            processed = await run_browse_watch_cycle(
                 context,
                 settings,
                 storage,
@@ -61,19 +62,39 @@ async def run_once(
             )
 
     await supabase.send_heartbeat("Ocioso (aguardando próximo ciclo)")
+    return processed
 
 
 async def run_loop(
     settings: Settings,
     max_runtime_minutes: int = 0,
     stop_event: asyncio.Event | None = None,
+    fallback_social_queue: list[str] | None = None,
+    social_max_per_hour: int = 10,
 ) -> None:
-    """Executa ciclos contínuos até atingir o tempo limite ou ser parado."""
+    """Executa Sites/Visualizações; se acabar, pula automaticamente para Tarefas Sociais."""
     notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
+    storage = TaskStorage(settings.db_path)
+    supabase = SupabaseSync(settings.supabase_url, settings.supabase_anon_key, settings.device_id)
     deadline = (time.monotonic() + max_runtime_minutes * 60) if max_runtime_minutes > 0 else None
 
+    social_queue = [k for k in (fallback_social_queue or []) if k]
+    social_idx = 0
+    social_skips = 0
+    social_labels = {
+        "ig_comments": "IG Comentários",
+        "ig_followers": "IG Seguidores",
+        "ig_likes": "IG Curtidas",
+        "le_likes": "LinkedIn Curtidas",
+    }
+
     limit_msg = f" por {max_runtime_minutes} min" if max_runtime_minutes > 0 else " (contínuo)"
-    await notifier.send(f"🤖 BotPulse iniciado{limit_msg}.")
+    fb_msg = (
+        f" | Fallback social: {' → '.join(social_labels[k] for k in social_queue)}"
+        if social_queue
+        else ""
+    )
+    await notifier.send(f"🤖 BotPulse iniciado{limit_msg}{fb_msg}.")
 
     while True:
         if stop_event and stop_event.is_set():
@@ -83,8 +104,9 @@ async def run_loop(
             await notifier.send(f"⏱️ BotPulse finalizado após {max_runtime_minutes} min conforme programado.")
             break
 
+        processed = 0
         try:
-            await run_once(settings, stop_event=stop_event)
+            processed = await run_once(settings, stop_event=stop_event)
         except BotStoppedByUser:
             logger.info("Loop encerrado a pedido do usuário.")
             break
@@ -95,8 +117,63 @@ async def run_loop(
         if stop_event and stop_event.is_set():
             break
 
-        jitter = random.randint(-15, 25)
-        wait_seconds = max(15, settings.loop_interval_seconds + jitter)
+        # Se não houver tarefas de Sites/Visualizações e houver fallback social selecionado,
+        # pula imediatamente para a próxima Tarefa Social!
+        cooldown_wait = 0
+        if processed == 0 and social_queue:
+            action = social_queue[social_idx]
+            logger.info("Sem sites disponíveis! Pulando para Tarefa Social: %s...", social_labels[action])
+            try:
+                async with open_persistent_browser(
+                    profile_dir=settings.browser_profile_dir,
+                    headless=False,
+                    executable_path=settings.browser_executable_path or None,
+                ) as context:
+                    if action == "ig_comments":
+                        status, cooldown_wait = await run_ig_comments_cycle(
+                            context, settings, storage, max_per_hour=social_max_per_hour,
+                            notifier=notifier, supabase=supabase, stop_event=stop_event,
+                        )
+                    elif action == "ig_followers":
+                        status, cooldown_wait = await run_ig_followers_cycle(
+                            context, settings, storage, max_per_hour=social_max_per_hour,
+                            notifier=notifier, supabase=supabase, stop_event=stop_event,
+                        )
+                    elif action == "ig_likes":
+                        status, cooldown_wait = await run_ig_likes_cycle(
+                            context, settings, storage, max_per_hour=social_max_per_hour,
+                            notifier=notifier, supabase=supabase, stop_event=stop_event,
+                        )
+                    else:
+                        status, cooldown_wait = await run_le_likes_cycle(
+                            context, settings, storage, max_per_hour=social_max_per_hour,
+                            notifier=notifier, supabase=supabase, stop_event=stop_event,
+                        )
+
+                if status == "completed":
+                    social_skips = 0
+                elif status == "skipped":
+                    social_skips += 1
+                    if social_skips >= 5 and len(social_queue) > 1:
+                        next_idx = (social_idx + 1) % len(social_queue)
+                        msg = f"⏭️ 5 pulos em {social_labels[action]}. Mudando para {social_labels[social_queue[next_idx]]}!"
+                        logger.info("[Social Fallback] %s", msg)
+                        await notifier.send(f"[BotPulse] {msg}")
+                        social_idx = next_idx
+                        social_skips = 0
+                elif status == "empty" and len(social_queue) > 1:
+                    next_idx = (social_idx + 1) % len(social_queue)
+                    social_idx = next_idx
+                    social_skips = 0
+            except BotStoppedByUser:
+                logger.info("Loop encerrado a pedido do usuário.")
+                break
+            except Exception as exc:
+                logger.exception("Erro no fallback social (%s): %s", action, exc)
+
+        jitter = random.randint(-10, 20)
+        base_wait = 35 if (processed == 0 and social_queue) else settings.loop_interval_seconds
+        wait_seconds = cooldown_wait if cooldown_wait > 0 else max(15, base_wait + jitter)
         if deadline:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
