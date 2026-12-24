@@ -345,8 +345,19 @@ class BotPulseApp:
 
     def _stop_bot(self) -> None:
         self.status_lbl.config(text="Status: Parando...", fg="#f59e0b")
-        if self.worker_loop and self.stop_event:
-            self.worker_loop.call_soon_threadsafe(self.stop_event.set)
+        if (
+            self.worker_thread
+            and self.worker_thread.is_alive()
+            and self.worker_loop
+            and not self.worker_loop.is_closed()
+            and self.stop_event
+        ):
+            try:
+                self.worker_loop.call_soon_threadsafe(self.stop_event.set)
+            except RuntimeError:
+                pass
+        elif not self._closing:
+            self._on_worker_finished()
 
     def _on_worker_finished(self) -> None:
         if self._closing:
