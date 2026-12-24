@@ -99,49 +99,67 @@ async def _is_post_liked(li_page: Any) -> bool:
         return False
 
 
-async def _like_and_confirm(li_page: Any) -> str:
-    """Clica no botão Like do post no LinkedIn e confirma quando fica azul/ativo.
+async def _like_and_confirm(li_page: Any, max_wait_seconds: int = 35) -> str:
+    """Aguarda o LinkedIn carregar (até 35s), clica no Like e confirma azul/ativo.
 
     Retorna 'liked', 'already' ou 'not_found'.
     """
-    if await _is_post_liked(li_page):
-        return "already"
-
     clicked = False
-    try:
-        clicked = bool(
-            await li_page.evaluate(
-                """() => {
-                    const btns = Array.from(document.querySelectorAll('button'));
-                    // Prioriza botão oficial de reação do post principal
-                    const target = btns.find(btn => {
-                        const r = btn.getBoundingClientRect();
-                        if (r.width === 0 || r.height === 0) return false;
-                        const label = (btn.getAttribute('aria-label') || '').toLowerCase();
-                        const cls = (btn.className || '').toString().toLowerCase();
-                        if (label.includes('comment') || label.includes('repost') || label.includes('share') || label.includes('send')) return false;
-                        return (
-                            cls.includes('react-button__trigger') ||
-                            label.startsWith('react like') ||
-                            label.startsWith('reagir gostar') ||
-                            (btn.innerText || '').trim().toLowerCase() === 'like'
-                        );
-                    });
-                    if (!target) return false;
-                    target.scrollIntoView({ block: 'center' });
-                    target.click();
-                    return true;
-                }"""
+    waited = 0
+    while waited < max_wait_seconds:
+        if await _is_post_liked(li_page):
+            return "already"
+
+        try:
+            clicked = bool(
+                await li_page.evaluate(
+                    """() => {
+                        const btns = Array.from(document.querySelectorAll('button'));
+                        const target = btns.find(btn => {
+                            const r = btn.getBoundingClientRect();
+                            if (r.width === 0 || r.height === 0) return false;
+                            const label = (btn.getAttribute('aria-label') || '').toLowerCase();
+                            const cls = (btn.className || '').toString().toLowerCase();
+                            if (label.includes('comment') || label.includes('repost') || label.includes('share') || label.includes('send')) return false;
+                            return (
+                                cls.includes('react-button__trigger') ||
+                                label.startsWith('react like') ||
+                                label.startsWith('reagir gostar') ||
+                                (btn.innerText || '').trim().toLowerCase() === 'like' ||
+                                (btn.innerText || '').trim().toLowerCase() === 'gostar'
+                            );
+                        });
+                        if (!target) return false;
+                        target.scrollIntoView({ block: 'center' });
+                        target.click();
+                        return true;
+                    }"""
+                )
             )
-        )
-    except Exception:
-        clicked = False
+        except Exception:
+            clicked = False
+
+        if clicked:
+            break
+
+        await asyncio.sleep(2.0)
+        waited += 2
 
     if not clicked:
+        try:
+            sample = await li_page.evaluate(
+                """() => Array.from(document.querySelectorAll('button'))
+                    .map(b => (b.getAttribute('aria-label') || b.innerText || '').trim().replace(/\\s+/g, ' ').slice(0, 30))
+                    .filter(Boolean)
+                    .slice(0, 12)"""
+            )
+            logger.info("[LinkedIn Likes] Botões encontrados após %ds: %s", max_wait_seconds, sample)
+        except Exception:
+            pass
         return "not_found"
 
-    for _ in range(10):
-        await asyncio.sleep(0.6)
+    for _ in range(12):
+        await asyncio.sleep(0.8)
         if await _is_post_liked(li_page):
             return "liked"
 
@@ -212,9 +230,10 @@ async def run_le_likes_cycle(
             await start_btn.click(timeout=10000)
 
         li_page = await new_page_info.value
-        await li_page.wait_for_load_state("domcontentloaded", timeout=25000)
+        await li_page.wait_for_load_state("domcontentloaded", timeout=35000)
         await li_page.bring_to_front()
-        await asyncio.sleep(random.uniform(3.0, 4.5))
+        logger.info("[LinkedIn Likes] Aguardando post do LinkedIn carregar (até 35s)...")
+        await asyncio.sleep(random.uniform(3.0, 5.0))
 
         result = await _like_and_confirm(li_page)
         if result == "not_found":
