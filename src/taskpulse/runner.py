@@ -10,6 +10,7 @@ from taskpulse.config import Settings
 from taskpulse.modules.browse_watch import BotStoppedByUser, run_browse_watch_cycle
 from taskpulse.modules.social_ig_comments import run_ig_comments_cycle
 from taskpulse.modules.social_ig_followers import run_ig_followers_cycle
+from taskpulse.modules.social_ig_likes import run_ig_likes_cycle
 from taskpulse.notifier import TelegramNotifier
 from taskpulse.storage import TaskStorage
 from taskpulse.supabase_sync import SupabaseSync
@@ -112,6 +113,7 @@ async def run_social_loop(
     settings: Settings,
     enable_ig_comments: bool = True,
     enable_ig_followers: bool = True,
+    enable_ig_likes: bool = True,
     max_per_hour: int = 10,
     max_runtime_minutes: int = 0,
     max_consecutive_skips: int = 5,
@@ -128,6 +130,8 @@ async def run_social_loop(
         queue.append("ig_comments")
     if enable_ig_followers:
         queue.append("ig_followers")
+    if enable_ig_likes:
+        queue.append("ig_likes")
 
     if not queue:
         logger.warning("[Social] Nenhuma ação social selecionada.")
@@ -136,6 +140,7 @@ async def run_social_loop(
     labels = {
         "ig_comments": "IG Comentários",
         "ig_followers": "IG Seguidores",
+        "ig_likes": "IG Curtidas",
     }
     current_idx = 0
     consecutive_skips = 0
@@ -178,8 +183,18 @@ async def run_social_loop(
                             supabase=supabase,
                             stop_event=stop_event,
                         )
-                    else:
+                    elif action == "ig_followers":
                         status, cooldown_wait = await run_ig_followers_cycle(
+                            context,
+                            settings,
+                            storage,
+                            max_per_hour=max_per_hour,
+                            notifier=notifier,
+                            supabase=supabase,
+                            stop_event=stop_event,
+                        )
+                    else:
+                        status, cooldown_wait = await run_ig_likes_cycle(
                             context,
                             settings,
                             storage,
@@ -202,21 +217,19 @@ async def run_social_loop(
                 )
                 if consecutive_skips >= max_consecutive_skips and len(queue) > 1:
                     next_idx = (current_idx + 1) % len(queue)
-                    logger.info(
-                        "[Social] %d pulos seguidos em %s! Mudando para %s.",
-                        max_consecutive_skips,
-                        labels[action],
-                        labels[queue[next_idx]],
+                    msg = (
+                        f"⏭️ {max_consecutive_skips} pulos/erros seguidos em {labels[action]}. "
+                        f"Mudando para {labels[queue[next_idx]]}!"
                     )
+                    logger.info("[Social] %s", msg)
+                    await notifier.send(f"[BotPulse Social] {msg}")
                     current_idx = next_idx
                     consecutive_skips = 0
             elif status == "empty" and len(queue) > 1:
                 next_idx = (current_idx + 1) % len(queue)
-                logger.info(
-                    "[Social] Sem tarefas em %s! Mudando para %s.",
-                    labels[action],
-                    labels[queue[next_idx]],
-                )
+                msg = f"📭 Sem tarefas em {labels[action]}. Mudando para {labels[queue[next_idx]]}!"
+                logger.info("[Social] %s", msg)
+                await notifier.send(f"[BotPulse Social] {msg}")
                 current_idx = next_idx
                 consecutive_skips = 0
 
