@@ -9,6 +9,7 @@ from taskpulse.browser import open_persistent_browser
 from taskpulse.config import Settings
 from taskpulse.modules.browse_watch import BotStoppedByUser, run_browse_watch_cycle
 from taskpulse.modules.social_ig_comments import run_ig_comments_cycle
+from taskpulse.modules.social_ig_followers import run_ig_followers_cycle
 from taskpulse.notifier import TelegramNotifier
 from taskpulse.storage import TaskStorage
 from taskpulse.supabase_sync import SupabaseSync
@@ -110,18 +111,39 @@ async def run_loop(
 async def run_social_loop(
     settings: Settings,
     enable_ig_comments: bool = True,
+    enable_ig_followers: bool = True,
     max_per_hour: int = 10,
     max_runtime_minutes: int = 0,
+    max_consecutive_skips: int = 5,
     stop_event: asyncio.Event | None = None,
 ) -> None:
-    """Executa ciclos de Tarefas Sociais (com extensão TaskPulse Task Verifier)."""
+    """Executa fila rotativa de Tarefas Sociais com troca automática após 5 pulos seguidos."""
     storage = TaskStorage(settings.db_path)
     notifier = TelegramNotifier(settings.telegram_bot_token, settings.telegram_chat_id)
     supabase = SupabaseSync(settings.supabase_url, settings.supabase_anon_key, settings.device_id)
     deadline = (time.monotonic() + max_runtime_minutes * 60) if max_runtime_minutes > 0 else None
 
+    queue: list[str] = []
+    if enable_ig_comments:
+        queue.append("ig_comments")
+    if enable_ig_followers:
+        queue.append("ig_followers")
+
+    if not queue:
+        logger.warning("[Social] Nenhuma ação social selecionada.")
+        return
+
+    labels = {
+        "ig_comments": "IG Comentários",
+        "ig_followers": "IG Seguidores",
+    }
+    current_idx = 0
+    consecutive_skips = 0
+
     limit_msg = f" por {max_runtime_minutes} min" if max_runtime_minutes > 0 else " (contínuo)"
-    await notifier.send(f"💬 BotPulse Social iniciado{limit_msg}.")
+    await notifier.send(
+        f"💬 BotPulse Social iniciado{limit_msg} | Fila: {' → '.join(labels[k] for k in queue)}"
+    )
 
     while True:
         if stop_event and stop_event.is_set():
@@ -131,19 +153,33 @@ async def run_social_loop(
             await notifier.send(f"⏱️ BotPulse Social finalizado após {max_runtime_minutes} min.")
             break
 
+        action = queue[current_idx]
+        cooldown_wait = 0
+
         try:
             if not await supabase.is_device_enabled():
                 logger.info("[Social] PC desativado pelo painel remoto.")
                 await supabase.send_heartbeat("Pausado pelo painel")
+                status = "paused"
             else:
-                await supabase.send_heartbeat("Executando tarefas sociais")
+                await supabase.send_heartbeat(f"Social: {labels[action]}")
                 async with open_persistent_browser(
                     profile_dir=settings.browser_profile_dir,
                     headless=False,
                     executable_path=settings.browser_executable_path or None,
                 ) as context:
-                    if enable_ig_comments:
-                        await run_ig_comments_cycle(
+                    if action == "ig_comments":
+                        status = await run_ig_comments_cycle(
+                            context,
+                            settings,
+                            storage,
+                            max_per_hour=max_per_hour,
+                            notifier=notifier,
+                            supabase=supabase,
+                            stop_event=stop_event,
+                        )
+                    else:
+                        status, cooldown_wait = await run_ig_followers_cycle(
                             context,
                             settings,
                             storage,
@@ -153,6 +189,37 @@ async def run_social_loop(
                             stop_event=stop_event,
                         )
                 await supabase.send_heartbeat("Ocioso (Social)")
+
+            if status == "completed":
+                consecutive_skips = 0
+            elif status == "skipped":
+                consecutive_skips += 1
+                logger.info(
+                    "[Social] %s pulado (%d/%d seguidos).",
+                    labels[action],
+                    consecutive_skips,
+                    max_consecutive_skips,
+                )
+                if consecutive_skips >= max_consecutive_skips and len(queue) > 1:
+                    next_idx = (current_idx + 1) % len(queue)
+                    logger.info(
+                        "[Social] %d pulos seguidos em %s! Mudando para %s.",
+                        max_consecutive_skips,
+                        labels[action],
+                        labels[queue[next_idx]],
+                    )
+                    current_idx = next_idx
+                    consecutive_skips = 0
+            elif status == "empty" and len(queue) > 1:
+                next_idx = (current_idx + 1) % len(queue)
+                logger.info(
+                    "[Social] Sem tarefas em %s! Mudando para %s.",
+                    labels[action],
+                    labels[queue[next_idx]],
+                )
+                current_idx = next_idx
+                consecutive_skips = 0
+
         except BotStoppedByUser:
             logger.info("[Social] Loop encerrado pelo usuário.")
             break
@@ -163,15 +230,14 @@ async def run_social_loop(
         if stop_event and stop_event.is_set():
             break
 
-        # Pausa mais longa e humana para proteger as contas sociais
-        wait_seconds = random.randint(25, 55)
+        wait_seconds = cooldown_wait if cooldown_wait > 0 else random.randint(18, 40)
         if deadline:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 continue
             wait_seconds = min(wait_seconds, max(1, int(remaining)))
 
-        logger.info("[Social] Pausa humana de %ds antes do próximo ciclo...", wait_seconds)
+        logger.info("[Social] Aguardando %ds antes do próximo ciclo (%s)...", wait_seconds, labels[queue[current_idx]])
         for _ in range(wait_seconds):
             if stop_event and stop_event.is_set():
                 break

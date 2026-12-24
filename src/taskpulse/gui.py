@@ -154,12 +154,14 @@ class BotPulseApp:
         tk.Label(social_tab, text="Ações sociais (requer extensão TaskPulse Task Verifier):", bg="#131a26", fg="#9ca3af", font=("Segoe UI", 9, "bold")).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
 
         self.ig_comments_var = tk.BooleanVar(value=True)
+        self.ig_followers_var = tk.BooleanVar(value=True)
         self.social_dry_var = tk.BooleanVar(value=False)
 
-        ttk.Checkbutton(social_tab, text="Instagram — Comentários (ig-comments)", variable=self.ig_comments_var).grid(row=1, column=0, sticky="w", padx=(0, 18))
-        ttk.Checkbutton(social_tab, text="Modo Simulação (não publica)", variable=self.social_dry_var).grid(row=1, column=1, sticky="w")
+        ttk.Checkbutton(social_tab, text="Instagram — Comentários (ig-comments)", variable=self.ig_comments_var).grid(row=1, column=0, sticky="w", padx=(0, 14))
+        ttk.Checkbutton(social_tab, text="Instagram — Seguidores (ig-followers)", variable=self.ig_followers_var).grid(row=1, column=1, sticky="w", padx=(0, 14))
+        ttk.Checkbutton(social_tab, text="Modo Simulação", variable=self.social_dry_var).grid(row=1, column=2, sticky="w")
 
-        tk.Label(social_tab, text="Em breve: IG Seguidores/Curtidas, LinkedIn, Quora, Reddit, TikTok, Twitter/X", bg="#131a26", fg="#6b7280", font=("Segoe UI", 8)).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        tk.Label(social_tab, text="Fila automática: após 5 pulos seguidos ou fim da lista, muda para a próxima ação selecionada. Em breve: Curtidas, LinkedIn, Quora, Reddit, TikTok, Twitter/X", bg="#131a26", fg="#6b7280", font=("Segoe UI", 8)).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         srow2 = tk.Frame(social_tab, bg="#131a26")
         srow2.grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
@@ -281,7 +283,8 @@ class BotPulseApp:
                 dry_run=self.social_dry_var.get(),
                 headless=False,
             )
-            enable_ig = self.ig_comments_var.get()
+            enable_ig_comments = self.ig_comments_var.get()
+            enable_ig_followers = self.ig_followers_var.get()
 
             self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
             self.status_lbl.config(text="Status: Rodando (Tarefas Sociais)...", fg="#22c55e")
@@ -295,7 +298,8 @@ class BotPulseApp:
                     loop.run_until_complete(
                         run_social_loop(
                             run_settings,
-                            enable_ig_comments=enable_ig,
+                            enable_ig_comments=enable_ig_comments,
+                            enable_ig_followers=enable_ig_followers,
                             max_per_hour=max_hour,
                             max_runtime_minutes=minutes,
                             stop_event=self.stop_event,
