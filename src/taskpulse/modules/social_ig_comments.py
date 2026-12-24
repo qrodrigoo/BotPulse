@@ -110,7 +110,7 @@ async def _cancel_and_hide_if_in_progress(page: Any) -> bool:
         ).first
         if await btn.count() > 0 and await btn.is_visible():
             await btn.click(timeout=4000)
-            logger.info("[IG Comments] Botão 'Cancel and Hide' clicado para liberar e ocultar tarefa.")
+            logger.info("[Social] Botão 'Cancel and Hide' clicado para liberar e ocultar tarefa.")
             await asyncio.sleep(1.5)
             return True
     except Exception:

@@ -86,13 +86,18 @@ async def _extract_ig_follower_tasks(page: Any) -> list[tuple[IgFollowerTask, An
 
 
 async def _is_already_following(ig_page: Any) -> bool:
-    btn = ig_page.locator("button").filter(
-        has_text=re.compile(r"^\s*(Following|Requested|Seguindo|Solicitado)\s*$", re.IGNORECASE)
+    btn = ig_page.locator("button, div[role='button']").filter(
+        has_text=re.compile(r"\b(Following|Requested|Seguindo|Solicitado)\b", re.IGNORECASE)
     ).first
     try:
-        return await btn.count() > 0 and await btn.is_visible()
+        if await btn.count() > 0 and await btn.is_visible():
+            # Evita falso-positivo caso algum texto longo contenha a palavra
+            txt = (await btn.inner_text()).strip()
+            if len(txt) <= 25:
+                return True
     except Exception:
-        return False
+        pass
+    return False
 
 
 async def _follow_and_confirm(ig_page: Any) -> str:
@@ -100,7 +105,7 @@ async def _follow_and_confirm(ig_page: Any) -> str:
     if await _is_already_following(ig_page):
         return "already"
 
-    follow_btn = ig_page.locator("button").filter(
+    follow_btn = ig_page.locator("button, div[role='button']").filter(
         has_text=re.compile(r"^\s*(Follow|Seguir|Follow Back|Seguir de volta)\s*$", re.IGNORECASE)
     ).first
     try:
@@ -110,10 +115,17 @@ async def _follow_and_confirm(ig_page: Any) -> str:
         return "not_found"
 
     # Aguarda confirmação visual de 'Following' / 'Requested' / 'Seguindo'
-    for _ in range(8):
+    for _ in range(12):
         await asyncio.sleep(0.8)
         if await _is_already_following(ig_page):
             return "followed"
+
+    # Se o botão 'Follow' sumiu depois do clique, considera seguido com sucesso
+    try:
+        if await follow_btn.count() == 0 or not await follow_btn.is_visible():
+            return "followed"
+    except Exception:
+        return "followed"
 
     return "not_found"
 
