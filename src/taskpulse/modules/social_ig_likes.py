@@ -72,7 +72,10 @@ async def _extract_ig_like_tasks(page: Any) -> list[tuple[IgLikeTask, Any]]:
 
 
 async def _is_post_liked(ig_page: Any) -> bool:
-    """Verifica se o coração do post ficou vermelho (Unlike / Descurtir) fora da barra lateral."""
+    """Verifica se o coração PRINCIPAL do post (grande, >=20px) ficou vermelho.
+
+    Ignora a barra lateral (left <= 15%) e corações pequenos de comentários (~12px).
+    """
     try:
         return bool(
             await ig_page.evaluate(
@@ -80,7 +83,7 @@ async def _is_post_liked(ig_page: Any) -> bool:
                     const svgs = Array.from(document.querySelectorAll('svg[aria-label="Unlike"], svg[aria-label="Descurtir"]'));
                     return svgs.some(svg => {
                         const r = svg.getBoundingClientRect();
-                        return r.width > 0 && r.height > 0 && r.left > window.innerWidth * 0.15;
+                        return r.width >= 20 && r.height >= 20 && r.left > window.innerWidth * 0.15;
                     });
                 }"""
             )
@@ -90,7 +93,7 @@ async def _is_post_liked(ig_page: Any) -> bool:
 
 
 async def _like_and_confirm(ig_page: Any) -> str:
-    """Clica no coração do post e confirma quando fica vermelho.
+    """Clica no coração PRINCIPAL do post (>=20px, maior visível) e confirma vermelho.
 
     Retorna 'liked', 'already' ou 'not_found'.
     """
@@ -103,11 +106,12 @@ async def _like_and_confirm(ig_page: Any) -> str:
             await ig_page.evaluate(
                 """() => {
                     const svgs = Array.from(document.querySelectorAll('svg[aria-label="Like"], svg[aria-label="Curtir"]'));
-                    const target = svgs.find(svg => {
-                        const r = svg.getBoundingClientRect();
-                        return r.width > 0 && r.height > 0 && r.left > window.innerWidth * 0.15;
-                    });
-                    if (!target) return false;
+                    const candidates = svgs
+                        .map(svg => ({ svg, r: svg.getBoundingClientRect() }))
+                        .filter(({ r }) => r.width >= 20 && r.height >= 20 && r.left > window.innerWidth * 0.15)
+                        .sort((a, b) => (b.r.width * b.r.height) - (a.r.width * a.r.height));
+                    if (!candidates.length) return false;
+                    const target = candidates[0].svg;
                     const clickable = target.closest('button, [role="button"]') || target;
                     clickable.click();
                     return true;
