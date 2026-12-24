@@ -30,7 +30,10 @@ from taskpulse.supabase_sync import SupabaseSync
 logger = logging.getLogger(__name__)
 
 IG_FOLLOWERS_URL = "https://taskpul.se/tasks/social/ig-followers"
-_COOLDOWN_RE = re.compile(r"start the next task in:\s*(\d+)\s*s", re.IGNORECASE)
+_COOLDOWN_RE = re.compile(
+    r"start the next task in:\s*(?:(\d+)\s*m\s*)?(?:(\d+)\s*s)?",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -43,9 +46,14 @@ class IgFollowerTask:
 
 
 def parse_cooldown_seconds(text: str) -> int | None:
-    """Extrai o tempo de cooldown do aviso 'Please take a short break'."""
+    """Extrai o tempo de cooldown (ex.: '10s', '1m 20s', '2m') do aviso de pausa."""
     match = _COOLDOWN_RE.search(text)
-    return int(match.group(1)) if match else None
+    if not match:
+        return None
+    mins = int(match.group(1)) if match.group(1) else 0
+    secs = int(match.group(2)) if match.group(2) else 0
+    total = mins * 60 + secs
+    return total if total > 0 else None
 
 
 async def _read_page_cooldown(page: Any) -> int | None:

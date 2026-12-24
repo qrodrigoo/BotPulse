@@ -217,6 +217,26 @@ async def _publish_and_verify_comment(ig_page: Any, box: Any, comment_text: str)
     return False
 
 
+_COOLDOWN_RE = re.compile(
+    r"start the next task in:\s*(?:(\d+)\s*m\s*)?(?:(\d+)\s*s)?",
+    re.IGNORECASE,
+)
+
+
+async def _read_comment_cooldown(page: Any) -> int | None:
+    try:
+        body_text = await page.locator("body").inner_text()
+        match = _COOLDOWN_RE.search(body_text)
+        if not match:
+            return None
+        mins = int(match.group(1)) if match.group(1) else 0
+        secs = int(match.group(2)) if match.group(2) else 0
+        total = mins * 60 + secs
+        return total if total > 0 else None
+    except Exception:
+        return None
+
+
 async def run_ig_comments_cycle(
     context: Any,
     settings: Settings,
@@ -225,10 +245,11 @@ async def run_ig_comments_cycle(
     notifier: TelegramNotifier | None = None,
     supabase: SupabaseSync | None = None,
     stop_event: asyncio.Event | None = None,
-) -> str:
+) -> tuple[str, int]:
     """Executa 1 tarefa em https://taskpul.se/tasks/social/ig-comments.
 
-    Retorna: 'completed', 'skipped', 'empty', 'quota' ou 'dry_run'.
+    Retorna: (status, cooldown_extra_s)
+    status: 'completed', 'skipped', 'empty', 'cooldown', 'quota' ou 'dry_run'.
     """
     list_page = next(
         (p for p in context.pages if "taskpul.se/tasks/social/ig-comments" in (p.url or "").lower()),
@@ -240,10 +261,16 @@ async def run_ig_comments_cycle(
     await asyncio.sleep(random.uniform(2.0, 3.0))
 
     if not await _handle_captcha_if_present(list_page, notifier, supabase, stop_event=stop_event):
-        return "skipped"
+        return "skipped", 0
 
     # Libera qualquer tarefa anterior que tenha ficado presa como "Task in progress..."
     await _cancel_and_hide_if_in_progress(list_page)
+
+    cooldown = await _read_comment_cooldown(list_page)
+    if cooldown and cooldown > 0:
+        wait_extra = cooldown + random.randint(2, 5)
+        logger.info("[IG Comments] Cooldown detectado: %ds (aguardando %ds).", cooldown, wait_extra)
+        return "cooldown", wait_extra
 
     candidates = await _extract_ig_comment_tasks(list_page)
     logger.info("[IG Comments] Tarefas encontradas: %d", len(candidates))
@@ -255,7 +282,7 @@ async def run_ig_comments_cycle(
         candidates = await _extract_ig_comment_tasks(list_page)
         logger.info("[IG Comments] Após F5: %d tarefa(s).", len(candidates))
         if not candidates:
-            return "empty"
+            return "empty", 0
 
     # Pega 1 tarefa por ciclo para respeitar ritmo humano e evitar linhas obsoletas
     task, start_btn = candidates[0]
@@ -268,12 +295,12 @@ async def run_ig_comments_cycle(
         logger.info("[IG Comments] Pausa por cota: %s", reason)
         if notifier:
             await notifier.send(f"[BotPulse Social] {reason}")
-        return "quota"
+        return "quota", 0
 
     if settings.dry_run:
         logger.info("[IG Comments][DRY-RUN] Simulando clique em '%s' ($%.4f | %s)", task.title, task.reward_usd, task.post_url)
         storage.record_task("social:ig_comments", "dry_run", task.reward_usd, details=task.post_url)
-        return "dry_run"
+        return "dry_run", 0
 
     ig_page = None
     try:
@@ -284,7 +311,7 @@ async def run_ig_comments_cycle(
         if not comment_text or publish_btn is None:
             logger.warning("[IG Comments] Modal de comentário não abriu ou estava vazio.")
             await _cancel_modal_if_open(list_page)
-            return "skipped"
+            return "skipped", 0
 
         logger.info("[IG Comments] Texto capturado: %r", comment_text)
 
@@ -302,7 +329,7 @@ async def run_ig_comments_cycle(
             await list_page.bring_to_front()
             await _cancel_and_hide_if_in_progress(list_page)
             storage.record_task("social:ig_comments", "skipped", 0.0, details="Comentários desativados/limitados")
-            return "skipped"
+            return "skipped", 0
 
         box = await _open_comment_box_if_needed(ig_page)
         if box is None:
@@ -311,7 +338,7 @@ async def run_ig_comments_cycle(
             await list_page.bring_to_front()
             await _cancel_and_hide_if_in_progress(list_page)
             storage.record_task("social:ig_comments", "skipped", 0.0, details="Campo de comentário ausente")
-            return "skipped"
+            return "skipped", 0
 
         ok = await _publish_and_verify_comment(ig_page, box, comment_text)
         if not ok:
@@ -320,7 +347,7 @@ async def run_ig_comments_cycle(
             await list_page.bring_to_front()
             await _cancel_and_hide_if_in_progress(list_page)
             storage.record_task("social:ig_comments", "failed", 0.0, details="Não confirmado no DOM")
-            return "skipped"
+            return "skipped", 0
 
         extra_wait = round(random.uniform(4.0, 8.0), 1)
         logger.info("[IG Comments] Comentário confirmado! Aguardando %.1fs para a extensão registrar...", extra_wait)
@@ -357,7 +384,9 @@ async def run_ig_comments_cycle(
                     ]
                 )
             )
-        return "completed"
+        await asyncio.sleep(1.5)
+        post_cd = await _read_comment_cooldown(list_page)
+        return "completed", (post_cd + random.randint(2, 5)) if post_cd else 0
 
     except BotStoppedByUser:
         raise
@@ -371,4 +400,4 @@ async def run_ig_comments_cycle(
         await list_page.bring_to_front()
         await _cancel_and_hide_if_in_progress(list_page)
         storage.record_task("social:ig_comments", "failed", 0.0, details=str(exc))
-        return "skipped"
+        return "skipped", 0

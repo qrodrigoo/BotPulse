@@ -174,7 +174,7 @@ async def run_social_loop(
                     executable_path=settings.browser_executable_path or None,
                 ) as context:
                     if action == "ig_comments":
-                        status = await run_ig_comments_cycle(
+                        status, cooldown_wait = await run_ig_comments_cycle(
                             context,
                             settings,
                             storage,
