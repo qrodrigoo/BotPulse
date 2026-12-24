@@ -220,6 +220,14 @@ async def run_ig_likes_cycle(
 
         await ig_page.close()
         await list_page.bring_to_front()
+        await asyncio.sleep(2.0)
+
+        # Se a extensão não confirmou e a barra amarela 'Task in progress...' ficou ali,
+        # clica em 'Cancel and Hide' e segue a vida sem esperar 150s.
+        if await _cancel_and_hide_if_in_progress(list_page):
+            logger.info("[IG Likes] Extensão não confirmou '%s'; tarefa cancelada e ocultada.", task.title)
+            storage.record_task("social:ig_likes", "skipped", 0.0, details="Cancel and Hide após curtir")
+            return "skipped", 0
 
         storage.record_task(
             category="social:ig_likes",

@@ -256,6 +256,12 @@ async def run_ig_followers_cycle(
 
         await ig_page.close()
         await list_page.bring_to_front()
+        await asyncio.sleep(2.0)
+
+        if await _cancel_and_hide_if_in_progress(list_page):
+            logger.info("[IG Followers] Extensão não confirmou '%s'; tarefa cancelada e ocultada.", task.title)
+            storage.record_task("social:ig_followers", "skipped", 0.0, details="Cancel and Hide após seguir")
+            return "skipped", 0
 
         storage.record_task(
             category="social:ig_followers",
