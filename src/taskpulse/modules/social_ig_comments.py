@@ -178,11 +178,35 @@ async def _comments_disabled(ig_page: Any) -> bool:
         return False
 
 
+_COMMENT_INPUT_SEL = (
+    "textarea[placeholder*='comment' i], "
+    "textarea[placeholder*='coment' i], "
+    "textarea[aria-label*='comment' i], "
+    "textarea[aria-label*='coment' i], "
+    "input[placeholder*='comment' i], "
+    "input[placeholder*='coment' i]"
+)
+
+
 async def _publish_and_verify_comment(ig_page: Any, box: Any, comment_text: str) -> bool:
-    """Preenche o comentário, publica e confirma se apareceu na página."""
-    await box.click(timeout=4000)
-    await asyncio.sleep(random.uniform(0.3, 0.7))
-    await box.fill(comment_text)
+    """Preenche o comentário (re-buscando se o React recriar o input), publica e confirma."""
+    del box  # Sempre re-consulta o seletor atual para evitar nó stale após re-render do React
+    current_box = ig_page.locator(_COMMENT_INPUT_SEL).first
+    try:
+        await current_box.scroll_into_view_if_needed(timeout=6000)
+        await current_box.click(timeout=10000, force=True)
+    except Exception:
+        await current_box.focus(timeout=6000)
+
+    await asyncio.sleep(random.uniform(0.4, 0.8))
+
+    # Re-busca novamente após o clique porque o Instagram às vezes troca <input> por <textarea>
+    active_box = ig_page.locator(_COMMENT_INPUT_SEL).first
+    try:
+        await active_box.fill(comment_text, timeout=10000)
+    except Exception:
+        await ig_page.keyboard.insert_text(comment_text)
+
     await asyncio.sleep(random.uniform(0.6, 1.3))
 
     # Tenta clicar no botão Post/Publicar; se não achar, usa Enter
@@ -191,11 +215,11 @@ async def _publish_and_verify_comment(ig_page: Any, box: Any, comment_text: str)
     ).first
     try:
         if await post_btn.count() > 0 and await post_btn.is_visible():
-            await post_btn.click(timeout=4000)
+            await post_btn.click(timeout=5000)
         else:
-            await box.press("Enter")
+            await ig_page.keyboard.press("Enter")
     except Exception:
-        await box.press("Enter")
+        await ig_page.keyboard.press("Enter")
 
     # Aguarda um instante para o Instagram processar e confirmar o comentário no DOM
     snippet = comment_text[:20].strip()
@@ -203,10 +227,11 @@ async def _publish_and_verify_comment(ig_page: Any, box: Any, comment_text: str)
         await asyncio.sleep(1.5)
         try:
             body_text = await ig_page.locator("body").inner_text()
-            # Confirma se o campo esvaziou ou se o texto apareceu como comentário publicado
             current_val = ""
             try:
-                current_val = (await box.input_value()).strip()
+                check_box = ig_page.locator(_COMMENT_INPUT_SEL).first
+                if await check_box.count() > 0:
+                    current_val = (await check_box.input_value()).strip()
             except Exception:
                 pass
             if (not current_val) and snippet and snippet in body_text:

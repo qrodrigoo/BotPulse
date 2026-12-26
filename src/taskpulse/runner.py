@@ -154,6 +154,11 @@ async def run_loop(
                     social_skips = 0
                 elif status == "skipped":
                     social_skips += 1
+                    logger.info(
+                        "[Social Fallback] %s pulado (%d/5 seguidos).",
+                        social_labels[action],
+                        social_skips,
+                    )
                     if social_skips >= 5 and len(social_queue) > 1:
                         next_idx = (social_idx + 1) % len(social_queue)
                         msg = f"⏭️ 5 pulos em {social_labels[action]}. Mudando para {social_labels[social_queue[next_idx]]}!"
