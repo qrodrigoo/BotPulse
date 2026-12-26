@@ -216,6 +216,7 @@ async def run_ig_followers_cycle(
     allowed, reason = storage.can_run_more(
         max_per_hour=max_per_hour,
         max_per_day=settings.max_tasks_per_day,
+        category_prefix="social:ig_followers",
     )
     if not allowed:
         logger.info("[IG Followers] Pausa por cota: %s", reason)

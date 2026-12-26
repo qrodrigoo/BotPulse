@@ -36,12 +36,12 @@ async def run_once(
     allowed, reason = storage.can_run_more(
         max_per_hour=settings.max_tasks_per_hour,
         max_per_day=settings.max_tasks_per_day,
+        category_prefix="browse_watch:",
     )
     if not allowed:
-        logger.info("Execução pausada: %s", reason)
+        logger.info("Execução de Sites pausada: %s", reason)
         await supabase.send_heartbeat(reason)
-        await notifier.send(f"[BotPulse] Pausa automática: {reason}")
-        return -1
+        return 0
 
     await supabase.send_heartbeat("Analisando tarefas")
 

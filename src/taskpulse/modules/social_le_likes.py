@@ -247,6 +247,7 @@ async def run_le_likes_cycle(
     allowed, reason = storage.can_run_more(
         max_per_hour=max_per_hour,
         max_per_day=settings.max_tasks_per_day,
+        category_prefix="social:le_likes",
     )
     if not allowed:
         logger.info("[LinkedIn Likes] Pausa por cota: %s", reason)

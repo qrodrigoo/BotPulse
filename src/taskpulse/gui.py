@@ -141,17 +141,24 @@ class BotPulseApp:
             variable=self.fallback_social_var,
         ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
-        # Timer e limite por hora
+        # Timer e limites por hora/dia
         row2 = tk.Frame(opts, bg="#131a26")
         row2.grid(row=3, column=0, columnspan=3, sticky="w", pady=(10, 0))
 
-        tk.Label(row2, text="Rodar por (minutos, 0 = contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(row2, text="Rodar (min, 0=contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.minutes_var = tk.StringVar(value="0")
-        tk.Entry(row2, textvariable=self.minutes_var, width=6, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 18))
+        tk.Entry(row2, textvariable=self.minutes_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(4, 12))
 
-        tk.Label(row2, text="Máx. tarefas/hora:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(row2, text="Máx./h:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.max_hour_var = tk.StringVar(value=str(self.settings.max_tasks_per_hour))
-        tk.Entry(row2, textvariable=self.max_hour_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 0))
+        tk.Entry(row2, textvariable=self.max_hour_var, width=4, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(4, 10))
+
+        tk.Label(row2, text="Máx./dia:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        self.max_day_var = tk.StringVar(value="0")
+        tk.Entry(row2, textvariable=self.max_day_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(4, 12))
+
+        self.sites_unlimited_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row2, text="Livre de limite", variable=self.sites_unlimited_var).pack(side="left")
 
         # --- Aba 2: Tarefas Sociais (Extensão) ---
         social_tab = tk.Frame(self.notebook, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=12)
@@ -199,13 +206,20 @@ class BotPulseApp:
         srow2 = tk.Frame(social_tab, bg="#131a26")
         srow2.pack(fill="x", anchor="w", pady=(8, 0))
 
-        tk.Label(srow2, text="Rodar por (minutos, 0 = contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(srow2, text="Rodar (min, 0=contínuo):", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.social_minutes_var = tk.StringVar(value="0")
-        tk.Entry(srow2, textvariable=self.social_minutes_var, width=6, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 18))
+        tk.Entry(srow2, textvariable=self.social_minutes_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(4, 12))
 
-        tk.Label(srow2, text="Máx. ações/hora:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        tk.Label(srow2, text="Máx./h:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
         self.social_max_hour_var = tk.StringVar(value="10")
-        tk.Entry(srow2, textvariable=self.social_max_hour_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(6, 0))
+        tk.Entry(srow2, textvariable=self.social_max_hour_var, width=4, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(4, 10))
+
+        tk.Label(srow2, text="Máx./dia:", bg="#131a26", fg="#e5e7eb", font=("Segoe UI", 9)).pack(side="left")
+        self.social_max_day_var = tk.StringVar(value="0")
+        tk.Entry(srow2, textvariable=self.social_max_day_var, width=5, bg="#0b0f17", fg="#f9fafb", insertbackground="#f9fafb", relief="flat").pack(side="left", padx=(4, 12))
+
+        self.social_unlimited_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(srow2, text="Livre de limite", variable=self.social_unlimited_var).pack(side="left")
 
         # Resumo de ganhos
         stats = tk.Frame(self.root, bg="#131a26", highlightbackground="#1f293a", highlightthickness=1, padx=16, pady=10)
@@ -306,14 +320,20 @@ class BotPulseApp:
             # Aba 2: Tarefas Sociais (Extensão)
             try:
                 minutes = max(0, int(self.social_minutes_var.get().strip() or "0"))
-                max_hour = max(1, int(self.social_max_hour_var.get().strip() or "10"))
+                if self.social_unlimited_var.get():
+                    max_hour = 0
+                    max_day = 0
+                else:
+                    max_hour = max(0, int(self.social_max_hour_var.get().strip() or "0"))
+                    max_day = max(0, int(self.social_max_day_var.get().strip() or "0"))
             except ValueError:
-                logging.error("Informe números válidos em minutos e máximo por hora (Social).")
+                logging.error("Informe números válidos em minutos e limites (Social).")
                 return
 
             run_settings = replace(
                 load_settings(),
                 dry_run=self.social_dry_var.get(),
+                max_tasks_per_day=max_day,
                 headless=False,
             )
             enable_ig_comments = self.ig_comments_var.get()
@@ -353,9 +373,14 @@ class BotPulseApp:
         # Aba 1: Sites / Visualizações
         try:
             minutes = max(0, int(self.minutes_var.get().strip() or "0"))
-            max_hour = max(1, int(self.max_hour_var.get().strip() or "15"))
+            if self.sites_unlimited_var.get():
+                max_hour = 0
+                max_day = 0
+            else:
+                max_hour = max(0, int(self.max_hour_var.get().strip() or "0"))
+                max_day = max(0, int(self.max_day_var.get().strip() or "0"))
         except ValueError:
-            logging.error("Informe números válidos em minutos e máximo por hora.")
+            logging.error("Informe números válidos em minutos e limites.")
             return
 
         run_settings = replace(
@@ -364,6 +389,7 @@ class BotPulseApp:
             enable_youtube_tasks=self.yt_var.get(),
             dry_run=self.dry_var.get(),
             max_tasks_per_hour=max_hour,
+            max_tasks_per_day=max_day,
             headless=False,
         )
 
@@ -378,10 +404,13 @@ class BotPulseApp:
                 fallback_queue.append("ig_likes")
             if self.le_likes_var.get():
                 fallback_queue.append("le_likes")
-            try:
-                social_max_hour = max(1, int(self.social_max_hour_var.get().strip() or "10"))
-            except ValueError:
-                social_max_hour = 10
+            if self.social_unlimited_var.get():
+                social_max_hour = 0
+            else:
+                try:
+                    social_max_hour = max(0, int(self.social_max_hour_var.get().strip() or "0"))
+                except ValueError:
+                    social_max_hour = 0
 
         self.toggle_btn.config(text="⏹ Parar", bg="#ef4444", fg="#ffffff", activebackground="#dc2626")
         self.status_lbl.config(text="Status: Rodando (Sites/Visualizações)...", fg="#22c55e")

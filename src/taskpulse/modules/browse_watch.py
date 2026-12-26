@@ -421,6 +421,7 @@ async def run_browse_watch_cycle(
         allowed, reason = storage.can_run_more(
             max_per_hour=settings.max_tasks_per_hour,
             max_per_day=settings.max_tasks_per_day,
+            category_prefix="browse_watch:",
         )
         if not allowed:
             logger.info("Cota atingida: %s", reason)

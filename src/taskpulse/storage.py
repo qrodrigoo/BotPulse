@@ -53,29 +53,57 @@ class TaskStorage:
             )
             conn.commit()
 
-    def count_completed_since(self, since: datetime) -> int:
-        """Conta quantas tarefas concluídas ocorreram desde o instante informado."""
+    def count_completed_since(
+        self,
+        since: datetime,
+        category_prefix: str | None = None,
+    ) -> int:
+        """Conta tarefas concluídas desde 'since' (opcionalmente filtrando por categoria)."""
         with self._connect() as conn:
-            row = conn.execute(
-                """
-                SELECT COUNT(*) FROM task_runs
-                WHERE status = 'completed' AND created_at >= ?
-                """,
-                (since.isoformat(),),
-            ).fetchone()
+            if category_prefix:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM task_runs
+                    WHERE status = 'completed' AND created_at >= ? AND category LIKE ?
+                    """,
+                    (since.isoformat(), f"{category_prefix}%"),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM task_runs
+                    WHERE status = 'completed' AND created_at >= ?
+                    """,
+                    (since.isoformat(),),
+                ).fetchone()
         return int(row[0]) if row else 0
 
-    def can_run_more(self, max_per_hour: int, max_per_day: int) -> tuple[bool, str]:
-        """Verifica se ainda há cota disponível na hora e no dia atuais."""
+    def can_run_more(
+        self,
+        max_per_hour: int,
+        max_per_day: int,
+        category_prefix: str | None = None,
+    ) -> tuple[bool, str]:
+        """Verifica se há cota disponível (0 ou menor = sem limite)."""
         now = datetime.now(timezone.utc)
-        last_hour = self.count_completed_since(now - timedelta(hours=1))
-        if last_hour >= max_per_hour:
-            return False, f"Limite horário atingido ({last_hour}/{max_per_hour})."
+        label = category_prefix.rstrip(":") if category_prefix else "geral"
 
-        start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today = self.count_completed_since(start_of_day)
-        if today >= max_per_day:
-            return False, f"Limite diário atingido ({today}/{max_per_day})."
+        if max_per_hour > 0:
+            last_hour = self.count_completed_since(
+                now - timedelta(hours=1),
+                category_prefix=category_prefix,
+            )
+            if last_hour >= max_per_hour:
+                return False, f"Limite horário ({label}) atingido ({last_hour}/{max_per_hour})."
+
+        if max_per_day > 0:
+            start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+            today = self.count_completed_since(
+                start_of_day,
+                category_prefix=category_prefix,
+            )
+            if today >= max_per_day:
+                return False, f"Limite diário ({label}) atingido ({today}/{max_per_day})."
 
         return True, "OK"
 

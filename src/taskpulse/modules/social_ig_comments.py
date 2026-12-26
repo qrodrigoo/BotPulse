@@ -290,6 +290,7 @@ async def run_ig_comments_cycle(
     allowed, reason = storage.can_run_more(
         max_per_hour=max_per_hour,
         max_per_day=settings.max_tasks_per_day,
+        category_prefix="social:ig_comments",
     )
     if not allowed:
         logger.info("[IG Comments] Pausa por cota: %s", reason)
